@@ -9,7 +9,7 @@ import {
   canUpdate, checkForUpdate, checkIsDue, currentVersion, downloadUpdate, installUpdate,
 } from './update.js';
 import {
-  syncNow, loadSyncConfig, saveSyncConfig, PROVIDER_LABELS,
+  syncNow, loadSyncConfig, saveSyncConfig, restoreSyncConfigIfMissing, PROVIDER_LABELS,
 } from './sync.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -1082,10 +1082,13 @@ function wire() {
   });
 }
 
-function init() {
+async function init() {
   hydrateIcons();
   buildWeekdays();
   buildMonths();
+  // After a backup restore, bring back the sync settings saved in app data.
+  if (await restoreSyncConfigIfMissing()) syncConfig = loadSyncConfig();
+  saveSyncConfig(syncConfig); // copy existing settings to app data (covers installs from before this change)
   wire();
   applyThemeIcon();
   renderAll();

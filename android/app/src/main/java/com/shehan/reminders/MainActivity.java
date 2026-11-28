@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WidgetBridgePlugin.class);
         registerPlugin(UpdatePlugin.class);
         registerPlugin(SystemBarsPlugin.class);
+        registerPlugin(SyncStorePlugin.class);
         super.onCreate(savedInstanceState);
 
         // Daily check for a newer release, run by WorkManager only while the phone is online.

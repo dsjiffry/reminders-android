@@ -22,8 +22,28 @@ export function loadSyncConfig() {
   }
 }
 
+// Also keep a copy in the app's SharedPreferences (native), which Android backups include.
+// The password is never saved, only the provider settings and token.
 export function saveSyncConfig(cfg) {
   localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+  window.Capacitor?.Plugins?.SyncStore?.set({ json: JSON.stringify(cfg) }).catch(() => {});
+}
+
+// After a restore onto a new install, the browser storage is empty but the native copy
+// may exist. Copy it back so the settings show up. Returns true when it restored something.
+export async function restoreSyncConfigIfMissing() {
+  if (localStorage.getItem(CONFIG_KEY)) return false;
+  const plugin = window.Capacitor?.Plugins?.SyncStore;
+  if (!plugin) return false;
+  try {
+    const { json } = await plugin.get();
+    if (!json) return false;
+    JSON.parse(json); // reject anything that is not valid settings
+    localStorage.setItem(CONFIG_KEY, json);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------- GitHub (Contents API) ----------
