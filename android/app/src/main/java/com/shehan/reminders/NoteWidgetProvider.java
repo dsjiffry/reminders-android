@@ -7,9 +7,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.os.Build;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.StrikethroughSpan;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -100,8 +102,13 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         String noteId = WidgetStore.noteFor(c, widgetId);
         JSONObject note = noteId == null ? null : WidgetStore.findNote(c, noteId);
 
-        // Tapping the background opens the app.
+        // Tapping the card or the round open button opens the app.
         views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(c, widgetId));
+        views.setOnClickPendingIntent(R.id.widget_open, openAppIntent(c, widgetId));
+        // Round the corners like the other Android 12+ widgets do.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setViewOutlinePreferredRadius(R.id.widget_root, 16, TypedValue.COMPLEX_UNIT_DIP);
+        }
 
         if (note == null) {
             views.setTextViewText(R.id.widget_title, noteId == null ? "Tap to choose a note" : "Note not found");
