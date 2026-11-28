@@ -8,6 +8,17 @@ Google moved Keep-only users over to Google Tasks. We tried Tasks, and it did no
 
 If you are looking for a Google Keep alternative, a notes app with reminders, or a simple checklist app for Android, this is it.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/home-light.png" alt="Notes home screen, light theme" width="260">
+  <img src="docs/screenshots/home-dark.png" alt="Notes home screen, dark theme" width="260">
+</p>
+<p align="center">
+  <img src="docs/screenshots/checklist.png" alt="Checklist note with ticked items" width="260">
+  <img src="docs/screenshots/note-colours.png" alt="Note editor with the colour picker" width="260">
+</p>
+
 ## Features
 
 - **Notes** with bold, italic, underline, bulleted and numbered lists, and checkboxes. Tap a box to tick it. Enter adds the next line.
