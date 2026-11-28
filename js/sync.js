@@ -110,6 +110,20 @@ const PROVIDERS = {
   github: { pull: (cfg) => ghPull(cfg), push: (cfg, text, meta) => ghPush(cfg, text, meta) },
 };
 
+// Compares two data objects regardless of key order.
+// (The encrypted text changes on every write, so the comparison is made on the plain data.)
+export function sameData(a, b) {
+  return stableJson(a) === stableJson(b);
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 // Pull, merge with local data, encrypt, push. Returns the merged data.
 // If the remote copy changed while we were syncing, retry (up to 3 times).
 export async function syncNow({ data, password, config }) {
@@ -119,7 +133,10 @@ export async function syncNow({ data, password, config }) {
 
   for (let attempt = 1; ; attempt++) {
     const { text: remoteText, meta } = await provider.pull(config);
-    const merged = remoteText ? mergeData(data, await decryptJson(remoteText, password)) : data;
+    const remote = remoteText ? await decryptJson(remoteText, password) : null;
+    const merged = remote ? mergeData(data, remote) : data;
+    // Nothing new on either side: skip the write so the repo gets no commit.
+    if (remote && sameData(merged, remote)) return merged;
     const encrypted = await encryptJson(merged, password);
     try {
       await provider.push(config, encrypted, meta);
