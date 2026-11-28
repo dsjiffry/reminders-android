@@ -37,6 +37,8 @@ public class NoteWidgetService extends RemoteViewsService {
 
         @Override
         public void onCreate() {
+            // Load right away so the list is not empty if no data-changed call follows the bind.
+            onDataSetChanged();
         }
 
         // Runs when the widget asks for fresh data (notifyAppWidgetViewDataChanged).
@@ -108,7 +110,7 @@ public class NoteWidgetService extends RemoteViewsService {
 
         @Override
         public boolean hasStableIds() {
-            return true;
+            return false; // row ids are positions and change with the data
         }
     }
 }

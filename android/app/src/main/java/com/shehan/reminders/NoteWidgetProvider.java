@@ -53,15 +53,18 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             if (note == null || !noteId.equals(note.optString("id"))) continue;
             JSONArray items = note.optJSONArray("items");
             if (items == null) return;
+            boolean matched = false;
             for (int j = 0; j < items.length(); j++) {
                 JSONObject item = items.optJSONObject(j);
                 if (item == null || !"check".equals(item.optString("t")) || item.optInt("i", -1) != idx) continue;
                 try {
                     item.put("c", !item.optBoolean("c", false));
+                    matched = true;
                 } catch (JSONException e) {
                     return;
                 }
             }
+            if (!matched) return; // stale index: nothing to flip, nothing to queue
             WidgetStore.saveNotes(c, notes);
             WidgetStore.addPending(c, noteId, idx);
             refreshNote(c, noteId);
@@ -76,8 +79,11 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         Iterator<String> keys = mapping.keys();
         while (keys.hasNext()) {
             String key = keys.next();
-            if (noteId.equals(mapping.optString(key))) {
+            if (!noteId.equals(mapping.optString(key))) continue;
+            try {
                 updateWidget(c, mgr, Integer.parseInt(key));
+            } catch (NumberFormatException e) {
+                // Corrupt widget mapping: skip this entry rather than crash the broadcast.
             }
         }
     }
@@ -120,8 +126,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         views.setRemoteAdapter(R.id.widget_list, serviceIntent);
         views.setPendingIntentTemplate(R.id.widget_list, toggleTemplate(c, widgetId));
         views.setViewVisibility(R.id.widget_list, View.VISIBLE);
-        mgr.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list);
         mgr.updateAppWidget(widgetId, views);
+        mgr.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list);
     }
 
     private static int bgColor(String name) {

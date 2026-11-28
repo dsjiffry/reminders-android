@@ -88,6 +88,17 @@ function currentCheckline(editor) {
 // Wire up checkbox behaviour: click the box to tick it, Enter starts a new
 // checklist line, and Enter on an empty line leaves the checklist.
 export function bindEditor(editor, onChange) {
+  // The caret must stay in the text part of a checklist line. Without this it can
+  // land beside or before the checkbox, where typing or Backspace breaks the line.
+  document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    const line = currentCheckline(editor);
+    const text = line?.querySelector('.check-text');
+    if (!text || text.contains(sel.getRangeAt(0).startContainer)) return;
+    placeCaret(text);
+  });
+
   editor.addEventListener('click', (e) => {
     const box = e.target.closest?.('.box');
     if (box && editor.contains(box)) {

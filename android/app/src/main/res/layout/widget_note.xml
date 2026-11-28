@@ -31,7 +31,7 @@
                 android:text="Untitled"
                 android:textColor="#FFFFFF"
                 android:textStyle="bold"
-                android:textSize="18sp" />
+                android:textSize="22sp" />
         </FrameLayout>
 
         <!-- Divider line between the title band and the content. Empty FrameLayout, since plain View is not allowed in widgets. -->
@@ -55,10 +55,12 @@
 
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="60dp"
+            android:layout_height="68dp"
             android:paddingStart="16dp"
             android:paddingEnd="12dp"
-            android:paddingBottom="8dp">
+            android:paddingBottom="8dp"
+            android:clipChildren="false"
+            android:clipToPadding="false">
 
             <ImageView
                 android:id="@+id/widget_open"

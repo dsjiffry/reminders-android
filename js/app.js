@@ -1077,7 +1077,8 @@ function openNoteFromUrl(url) {
   const m = /^reminders:\/\/note\/(.+)$/.exec(url || '');
   if (!m) return;
   const id = decodeURIComponent(m[1]);
-  if (!data.notes[id]) return; // deleted since the widget last updated
+  const note = data.notes[id];
+  if (!note || note.deletedAt || note.trashed) return; // deleted or trashed since the widget last updated
   if ($('#editor').open) { if (editingId) commitEditor(); $('#editor').close(); }
   openEditor(id);
 }
