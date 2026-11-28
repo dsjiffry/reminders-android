@@ -1,6 +1,6 @@
 // UI wiring: views, note cards, editor, reminders, settings and sync status.
 
-import { loadLocal, saveLocal, newNote, mergeData } from './model.js';
+import { loadLocal, saveLocal, newNote, mergeData, bumpVV } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
 import { sanitizeHtml, plainPreview, bindEditor, insertCheckline } from './editor.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
@@ -43,7 +43,7 @@ let commitTimer = null;
 const now = () => new Date();
 const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const activeNotes = () => Object.values(data.notes).filter((n) => !n.deletedAt);
-const touch = (n) => { n.updatedAt = new Date().toISOString(); };
+const touch = (n) => { n.updatedAt = new Date().toISOString(); bumpVV(n); };
 const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
 const clampInt = (v, min, max, fallback) => {
   const n = parseInt(v, 10);
@@ -162,6 +162,7 @@ async function applyWidgetToggles() {
 function purge(n) {
   const t = new Date().toISOString();
   Object.assign(n, { title: '', body: '', reminder: null, pinned: false, deletedAt: t, updatedAt: t });
+  bumpVV(n);
 }
 
 // Status of a reminder right now: upcoming, done, or overdue (one-off that passed).

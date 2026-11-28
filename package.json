@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Android notes and reminders app with encrypted GitHub sync",
   "scripts": {
-    "test": "node --test tests/recurrence.test.js tests/crypto-model.test.js tests/update.test.js tests/sync-diff.test.js",
+    "test": "node --test tests/recurrence.test.js tests/crypto-model.test.js tests/update.test.js tests/sync-diff.test.js tests/merge-history.test.js",
     "build:web": "node scripts/build-web.mjs",
     "android": "npm run build:web && npx cap sync android"
   },
