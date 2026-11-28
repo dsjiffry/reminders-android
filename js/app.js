@@ -1072,10 +1072,23 @@ function createChannels() {
   return channelsReady;
 }
 
+// reminders://note/<id> (sent by the home-screen widget) opens that note in the editor.
+function openNoteFromUrl(url) {
+  const m = /^reminders:\/\/note\/(.+)$/.exec(url || '');
+  if (!m) return;
+  const id = decodeURIComponent(m[1]);
+  if (!data.notes[id]) return; // deleted since the widget last updated
+  if ($('#editor').open) { if (editingId) commitEditor(); $('#editor').close(); }
+  openEditor(id);
+}
+
 async function initNative() {
   // Apply widget taps first, then publish the snapshot so widgets match the app.
   if (await applyWidgetToggles()) renderAll();
   pushWidgetSnapshot(data);
+  // Widget taps that open a note: when the app is already running, and when it was started by one.
+  APP()?.addListener('appUrlOpen', ({ url }) => openNoteFromUrl(url));
+  APP()?.getLaunchUrl?.().then((res) => openNoteFromUrl(res?.url)).catch(() => {});
   APP()?.addListener('appStateChange', async ({ isActive }) => {
     if (!isActive) { if (editingId) commitEditor(); return; } // save before Android may kill the app
     if (await applyWidgetToggles()) renderAll();
@@ -1153,8 +1166,23 @@ function wire() {
   $('#search').addEventListener('input', (e) => { query = e.target.value; renderAll(); });
   $('#emptyTrash').addEventListener('click', emptyTrash);
 
-  // New-note button opens a small menu: List (starts with a checkbox) or Text.
-  $('#newNoteBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#fabMenu').hidden = !$('#fabMenu').hidden; });
+  // New-note button: a tap starts a text note. Holding it for 450 ms opens the menu with List or Text.
+  const fab = $('#newNoteBtn');
+  let fabTimer = null;
+  let fabHeld = false;
+  fab.addEventListener('pointerdown', () => {
+    fabHeld = false;
+    clearTimeout(fabTimer);
+    fabTimer = setTimeout(() => { fabHeld = true; $('#fabMenu').hidden = false; }, 450);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
+    fab.addEventListener(ev, () => clearTimeout(fabTimer));
+  }
+  fab.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (fabHeld) { fabHeld = false; return; } // the long press already opened the menu
+    createNote(false);
+  });
   $('#fabList').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(true); });
   $('#fabText').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(false); });
   document.addEventListener('click', (e) => {

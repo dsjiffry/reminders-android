@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.text.Spannable;
 import android.text.SpannableString;
@@ -103,8 +104,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         JSONObject note = noteId == null ? null : WidgetStore.findNote(c, noteId);
 
         // Tapping the card or the round open button opens the app.
-        views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(c, widgetId));
-        views.setOnClickPendingIntent(R.id.widget_open, openAppIntent(c, widgetId));
+        views.setOnClickPendingIntent(R.id.widget_root, openNoteIntent(c, widgetId, noteId));
+        views.setOnClickPendingIntent(R.id.widget_open, openNoteIntent(c, widgetId, noteId));
         // Round the corners like the other Android 12+ widgets do.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             views.setViewOutlinePreferredRadius(R.id.widget_root, 16, TypedValue.COMPLEX_UNIT_DIP);
@@ -144,14 +145,14 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                         toggleIntent(c, widgetId, r, noteId, item.optInt("i", -1)));
             } else {
                 views.setTextViewText(ROW_IDS[r], text);
-                views.setOnClickPendingIntent(ROW_IDS[r], openAppIntent(c, widgetId));
+                views.setOnClickPendingIntent(ROW_IDS[r], openNoteIntent(c, widgetId, noteId));
             }
         }
 
         if (count > ROWS) {
             views.setTextViewText(R.id.widget_more, "+" + (count - ROWS) + " more, tap to open");
             views.setViewVisibility(R.id.widget_more, View.VISIBLE);
-            views.setOnClickPendingIntent(R.id.widget_more, openAppIntent(c, widgetId));
+            views.setOnClickPendingIntent(R.id.widget_more, openNoteIntent(c, widgetId, noteId));
         } else {
             views.setViewVisibility(R.id.widget_more, View.GONE);
         }
@@ -179,6 +180,15 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                 .putExtra(EXTRA_NOTE, noteId)
                 .putExtra(EXTRA_IDX, checkIdx);
         return PendingIntent.getBroadcast(c, widgetId * 100 + row, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    // Opens the app on this note (reminders://note/<id>, handled in js/app.js). Without a note, just opens the app.
+    private static PendingIntent openNoteIntent(Context c, int widgetId, String noteId) {
+        if (noteId == null) return openAppIntent(c, widgetId);
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("reminders://note/" + Uri.encode(noteId)))
+                .setClass(c, MainActivity.class);
+        return PendingIntent.getActivity(c, widgetId * 100 + 98, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
