@@ -272,6 +272,8 @@ function bodyItems(html) {
 function cardEl(n) {
   const card = el('article', 'card');
   card.dataset.color = n.color || 'default';
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', n.title || plainPreview(n.body).slice(0, 80) || 'Untitled note');
   if (selected.has(n.id)) card.classList.add('selected');
   if (n.pinned) {
     const pinIco = el('span', 'pin-ico');
@@ -297,7 +299,7 @@ function cardEl(n) {
   }
 
   const meta = el('div', 'meta');
-  if (n.reminder) meta.append(reminderChip(n.reminder));
+  if (n.reminder && !n.trashed) meta.append(reminderChip(n.reminder)); // trashed notes show no reminder
   if (meta.childElementCount) card.append(meta);
 
   if (view === 'trash') {
@@ -360,6 +362,7 @@ function reminderRow({ n, s }) {
   const check = el('button', 'rem-check', s.kind === 'done' ? '✓' : '');
   check.type = 'button';
   check.title = s.kind === 'done' ? 'Mark as not done' : 'Mark as done';
+  check.setAttribute('aria-label', check.title);
   check.addEventListener('click', (e) => { e.stopPropagation(); toggleDone(n); });
 
   const info = el('div', 'rem-info');
@@ -395,6 +398,7 @@ function openEditor(id, isNew = false) {
   setReminderUI(n.reminder);
   renderEditorMeta(n);
   $('#editor').showModal();
+  syncSystemBars(); // the editor is open now, so the note's colour can be read
   (n.title ? $('#edBody') : $('#edTitle')).focus();
 }
 
@@ -440,6 +444,7 @@ function renderEditorMeta(n) {
     b.type = 'button';
     b.dataset.color = c;
     b.title = c[0].toUpperCase() + c.slice(1);
+    b.setAttribute('aria-label', `${b.title} colour`);
     b.addEventListener('click', () => {
       n.color = c;
       commitEditor();
@@ -447,6 +452,7 @@ function renderEditorMeta(n) {
     });
     return b;
   }));
+  syncSystemBars();
 }
 
 // Copy editor fields into the note. Saves only when something changed.
@@ -476,14 +482,16 @@ function onEditorClosed() {
   if (n) {
     commitEditor();
     // A brand-new note closed while still empty is discarded.
+    // Never synced, so it needs no tombstone: just drop it.
     if (editingIsNew && isBlank(n)) {
-      purge(n);
+      delete data.notes[n.id];
       save();
     }
   }
   editingId = null;
   editingIsNew = false;
   renderAll();
+  syncSystemBars(); // back to the app theme
 }
 
 // ---------- reminder controls inside the editor ----------
@@ -777,7 +785,7 @@ async function emptyTrash() {
   const list = activeNotes().filter((n) => n.trashed);
   if (!list.length) return;
   const ok = await askConfirm('Empty trash?',
-    `${list.length} note(s) will be permanently deleted. This also removes them from synced copies.`, 'Empty trash');
+    `${list.length} ${list.length === 1 ? 'note' : 'notes'} will be permanently deleted. This also removes ${list.length === 1 ? 'it' : 'them'} from synced copies.`, 'Empty trash');
   if (!ok) return;
   list.forEach(purge);
   save();
@@ -806,7 +814,21 @@ function applyThemeIcon() {
   $('#themeBtn').innerHTML = icon(effectiveDark() ? 'sun' : 'moon');
   $('#themeBtn').title = effectiveDark() ? 'Switch to light mode' : 'Switch to dark mode';
   // Status and navigation bars follow the app theme (native plugin; no-op in a browser).
-  window.Capacitor?.Plugins?.SystemBars?.setTheme({ dark: effectiveDark() }).catch(() => {});
+  syncSystemBars();
+}
+
+// Status and navigation bars: the app theme, or the note's colour while a coloured note is open.
+// The editor's colour is read from the page, so the bars always match what is on screen.
+function syncSystemBars() {
+  const plugin = window.Capacitor?.Plugins?.SystemBars;
+  if (!plugin) return; // not running on Android
+  let color;
+  const note = cur();
+  if ($('#editor').open && note && note.color && note.color !== 'default') {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle($('#editor .ed')).backgroundColor);
+    if (m) color = '#' + [m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, '0')).join('');
+  }
+  plugin.setTheme({ dark: effectiveDark(), color }).catch(() => {});
 }
 
 function toggleTheme() {

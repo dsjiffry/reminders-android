@@ -211,6 +211,8 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
 }
 .search input:focus { outline: none; }
 .search input::placeholder { color: var(--muted); }
+/* Larger clear button in the search box, easier to hit. */
+.search input::-webkit-search-cancel-button { transform: scale(1.4); cursor: pointer; }
 
 .content-head {
   display: flex;
@@ -307,6 +309,8 @@ svg.i {
 .fab-item svg.i { width: 20px; height: 20px; }
 .pin-ico { display: inline-flex; color: var(--muted); }
 .pin-ico svg.i { width: 15px; height: 15px; }
+/* Pin icon on coloured cards: full strength so it stays readable. */
+.card .pin-ico { color: var(--text); opacity: 1; }
 .rm-chip-btn { display: inline-flex; align-items: center; gap: 8px; }
 .rm-chip-btn svg.i { width: 18px; height: 18px; }
 .toast strong { display: flex; align-items: center; gap: 6px; }
@@ -582,6 +586,8 @@ dialog[open] { animation: pop .14s ease-out; }
   word-break: break-word;
 }
 .ed-body:empty::before { content: attr(data-placeholder); color: var(--muted); }
+/* The body is the editing surface itself; no focus ring around it. */
+#editor .ed-body:focus { outline: none; }
 .ed-body ul, .ed-body ol { margin: 4px 0 4px 6px; padding-left: 22px; }
 
 .checkline { display: flex; gap: 10px; align-items: flex-start; margin: 3px 0; }
@@ -680,7 +686,8 @@ dialog[open] { animation: pop .14s ease-out; }
 .set label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .set select, .set input:not([type="checkbox"]) { width: 100%; }
 .set .ed-foot { padding: 12px 0 0; border-top: 1px solid var(--border); }
-.set .ed-foot #syncInfo { margin-right: auto; }
+/* The status line gets its own row, so a long message can't push Sync now off the footer. */
+.set .ed-foot #syncInfo { flex: 1 1 100%; margin-right: 0; }
 
 /* ---------- toast ---------- */
 .toast {
@@ -730,6 +737,8 @@ dialog[open] { animation: pop .14s ease-out; }
   color: var(--accent-ink);
 }
 .selbar .icon-btn { color: var(--accent-ink); }
+/* Same height as the app bar, so the content does not jump when selecting. */
+.selbar { min-height: 64px; align-items: center; }
 .sel-count { flex: 1; font-size: 18px; padding-left: 8px; }
 
 /* ---------- reminder chip in editor ---------- */
