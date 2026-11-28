@@ -61,19 +61,64 @@ function placeCaret(el) {
   sel.addRange(range);
 }
 
-// Insert a checklist line after the block the caret is in.
-export function insertCheckline(editor) {
-  editor.focus();
-  const line = makeCheckline('');
-  const sel = window.getSelection();
-  let node = sel && sel.rangeCount ? sel.anchorNode : null;
-  if (node && editor.contains(node) && node !== editor) {
-    while (node.parentNode && node.parentNode !== editor) node = node.parentNode;
-    node.after(line);
-  } else {
-    editor.append(line);
+const INLINE_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'SPAN']);
+
+function escapeHtml(text) {
+  const d = document.createElement('div');
+  d.textContent = text;
+  return d.innerHTML;
+}
+
+// Split the note into lines: { html, checked }. Plain text, lists and checklist
+// lines all become lines, so switching modes keeps every line's text.
+function noteLines(editor) {
+  const lines = [];
+  let buf = null; // inline content of the line being collected
+  const flush = () => {
+    if (buf !== null) lines.push({ html: buf, checked: false });
+    buf = null;
+  };
+  for (const node of [...editor.childNodes]) {
+    if (node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && INLINE_TAGS.has(node.tagName))) {
+      const part = node.nodeType === Node.TEXT_NODE ? escapeHtml(node.textContent) : node.outerHTML;
+      buf = (buf ?? '') + part;
+    } else if (node.nodeName === 'BR') {
+      if (buf !== null) flush();
+      else lines.push({ html: '', checked: false });
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      flush();
+      if (node.classList.contains('checkline')) {
+        lines.push({ html: node.querySelector('.check-text')?.innerHTML ?? '', checked: node.classList.contains('checked') });
+      } else if (node.tagName === 'UL' || node.tagName === 'OL') {
+        for (const li of node.children) lines.push({ html: li.innerHTML, checked: false });
+      } else {
+        lines.push({ html: node.innerHTML, checked: false });
+      }
+    }
   }
-  placeCaret(line.querySelector('.check-text'));
+  flush();
+  return lines.map((l) => ({ ...l, html: l.html.replaceAll(ZWSP, '').replace(/^(<br\s*\/?>)+$/i, '') }));
+}
+
+// Switch the note between plain lines and a checklist. Every line becomes a
+// checkbox, or every checkbox becomes a plain line. The text is kept either way.
+export function toggleChecklist(editor) {
+  const toList = !editor.querySelector('.checkline');
+  const lines = noteLines(editor);
+  if (!lines.length) lines.push({ html: '', checked: false });
+  const nodes = lines.map((l) => {
+    if (toList) {
+      const line = makeCheckline('');
+      line.querySelector('.check-text').innerHTML = l.html || ZWSP;
+      return line;
+    }
+    const div = document.createElement('div');
+    div.innerHTML = l.html || '<br>';
+    return div;
+  });
+  editor.replaceChildren(...nodes);
+  editor.focus();
+  placeCaret(toList ? nodes[0].querySelector('.check-text') : nodes[0]);
 }
 
 function currentCheckline(editor) {

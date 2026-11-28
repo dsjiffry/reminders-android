@@ -877,8 +877,8 @@ dialog[open] { animation: pop .14s ease-out; }
 /* ---------- UI/UX pass (1.1.7) ---------- */
 /* "Saved" gets its own line under the buttons, so the buttons never wrap around it. */
 .ed-foot .saved { flex: 1 1 100%; order: 2; margin: 0; }
-/* While typing, hide the reminder block so the writing area keeps its room above the keyboard. */
-#editor:has(.ed-body:focus) .ed-reminder { display: none; }
+/* While the keyboard is open, hide the reminder block so the writing area keeps its room (set in app.js). */
+#editor.kb-open .ed-reminder { display: none; }
 /* Colour row: a soft fade at the right edge says there are more colours to scroll to. */
 .ed-foot .colors {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);

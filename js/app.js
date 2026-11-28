@@ -2,7 +2,7 @@
 
 import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
-import { sanitizeHtml, plainPreview, bindEditor, insertCheckline } from './editor.js';
+import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist } from './editor.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -1257,6 +1257,15 @@ function wire() {
   $('#edBody').addEventListener('input', commitSoon);
   bindEditor($('#edBody'), commitSoon);
 
+  // Hide the reminder row only while the on-screen keyboard is open while writing.
+  const vv = window.visualViewport;
+  const keyboardUp = () => !!vv && vv.height < window.innerHeight * 0.75;
+  $('#edBody').addEventListener('focus', () => $('#editor').classList.toggle('kb-open', keyboardUp()));
+  $('#edBody').addEventListener('blur', () => $('#editor').classList.remove('kb-open'));
+  vv?.addEventListener('resize', () => {
+    $('#editor').classList.toggle('kb-open', keyboardUp() && document.activeElement === $('#edBody'));
+  });
+
   document.querySelectorAll('.tb[data-cmd]').forEach((b) => {
     b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
     b.addEventListener('click', () => {
@@ -1267,7 +1276,8 @@ function wire() {
   });
   $('#tbCheck').addEventListener('mousedown', (e) => e.preventDefault());
   $('#tbCheck').addEventListener('click', () => {
-    insertCheckline($('#edBody'));
+    toggleChecklist($('#edBody'));
+    syncUncheckButton();
     commitSoon();
   });
 
