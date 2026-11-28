@@ -111,3 +111,25 @@ test('a null JSON file and null task entries do not break the import', () => {
   const json = JSON.stringify({ items: [null, { title: 'L', items: [null, { id: '2', title: 'ok', status: 'needsAction' }] }] });
   assert.equal(notesFromJsonText('Takeout/Tasks/Tasks.json', json, NOW).notes.length, 1);
 });
+
+test('notes deleted for good do not block a re-import', async () => {
+  const { addImported } = await import('../js/import.js');
+  const { emptyData } = await import('../js/model.js');
+  const data = emptyData();
+  const notes = tasksToNotes([task('Gym', at(2026, 12, 2))], NOW).notes;
+  assert.deepEqual(addImported(data, notes), { added: 1, skipped: 0 });
+  // Delete for good: a tombstone keeps the importKey, as purge() does.
+  for (const n of Object.values(data.notes)) Object.assign(n, { title: '', body: '', reminders: [], deletedAt: new Date().toISOString() });
+  const again = tasksToNotes([task('Gym', at(2026, 12, 2))], NOW).notes;
+  assert.deepEqual(addImported(data, again), { added: 1, skipped: 0 });
+});
+
+test('notes still in the trash block a re-import', async () => {
+  const { addImported } = await import('../js/import.js');
+  const { emptyData } = await import('../js/model.js');
+  const data = emptyData();
+  const notes = tasksToNotes([task('Gym', at(2026, 12, 2))], NOW).notes;
+  addImported(data, notes);
+  for (const n of Object.values(data.notes)) n.trashed = true;
+  assert.deepEqual(addImported(data, tasksToNotes([task('Gym', at(2026, 12, 2))], NOW).notes), { added: 0, skipped: 1 });
+});

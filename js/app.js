@@ -13,6 +13,7 @@ import {
   storeSyncPassword, loadSyncPassword,
 } from './sync.js';
 import { readZipEntries, takeoutEntryWanted, notesFromFiles, addImported } from './import.js';
+import { canAlert, upcomingAlerts } from './alerts.js';
 
 const $ = (sel) => document.querySelector(sel);
 const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
@@ -674,8 +675,8 @@ function syncReminderControls() {
 function checkDueReminders() {
   const t = now();
   let changed = false;
-  for (const n of activeNotes()) {
-    if (n.trashed) continue;
+  for (const n of Object.values(data.notes)) {
+    if (!canAlert(n)) continue; // trashed or deleted notes never alert
     for (const r of remindersOf(n)) {
       // Look back one minute so a tick that lands just after the due time still fires.
       const due = nextFor(r, new Date(t.getTime() - 60000));
@@ -986,25 +987,18 @@ async function rescheduleNativeUnsafe() {
   if (pending.notifications.length) {
     await ln.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
   }
-  const list = [];
-  const t = now();
-  for (const n of activeNotes()) {
-    if (n.trashed) continue;
-    for (const r of remindersOf(n)) {
-      let at = nextFor(r, t);
-      for (let i = 0; i < OCCURRENCES_AHEAD && at; i++) {
-        list.push({
-          id: notifId(`${n.id}|${r.id}|${at.toISOString()}`),
-          title: n.title || 'Reminder',
-          body: plainPreview(n.body).slice(0, 200) || 'Reminder',
-          schedule: { at },
-          channelId: 'reminders',
-          extra: { noteId: n.id },
-        });
-        at = nextOccurrence(r, at);
-      }
-    }
-  }
+  const previews = new Map();
+  const list = upcomingAlerts(Object.values(data.notes), now(), OCCURRENCES_AHEAD).map(({ note: n, reminderId, at }) => {
+    if (!previews.has(n.id)) previews.set(n.id, plainPreview(n.body).slice(0, 200));
+    return {
+      id: notifId(`${n.id}|${reminderId}|${at.toISOString()}`),
+      title: n.title || 'Reminder',
+      body: previews.get(n.id) || 'Reminder',
+      schedule: { at },
+      channelId: 'reminders',
+      extra: { noteId: n.id },
+    };
+  });
   if (list.length) await ln.schedule({ notifications: list });
 }
 
@@ -1196,6 +1190,7 @@ function wire() {
     setStatus('Settings saved.');
     syncPending = true; // settings are provided: sync now, then on every save
     flushAutoSync();
+    $('#settings').close();
   });
   $('#syncNow').addEventListener('click', async () => {
     readSettingsForm();

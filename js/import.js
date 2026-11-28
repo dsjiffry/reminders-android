@@ -302,7 +302,9 @@ export const takeoutEntryWanted = (name) => name.endsWith('.json') && /(^|\/)(Ke
 // Adds notes to `data`, skipping any already imported (same importKey).
 // Returns the number added and the number skipped as duplicates.
 export function addImported(data, notes) {
-  const seen = new Set(Object.values(data.notes).map((n) => n.importKey).filter(Boolean));
+  // Notes deleted for good (tombstones) do not count: importing again brings them back.
+  // Notes still in the trash do count, so emptying the trash later is not undone by a re-import.
+  const seen = new Set(Object.values(data.notes).filter((n) => !n.deletedAt).map((n) => n.importKey).filter(Boolean));
   let added = 0;
   let skipped = 0;
   for (const n of notes) {
