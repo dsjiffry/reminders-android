@@ -197,6 +197,11 @@ function reminderStatus(r) {
   return { kind: done ? 'done' : 'overdue', at: startOf(r) };
 }
 
+// Times always show as 12-hour with AM/PM, whatever the phone's locale says, e.g. "9:05 AM".
+function clockText(d) {
+  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+}
+
 function formatWhen(d, allDay = false) {
   const diff = Math.round((dayStart(d) - dayStart(now())) / DAY_MS);
   let day;
@@ -211,7 +216,7 @@ function formatWhen(d, allDay = false) {
       year: d.getFullYear() === now().getFullYear() ? undefined : 'numeric',
     });
   }
-  const clock = allDay ? 'All day' : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const clock = allDay ? 'All day' : clockText(d);
   return `${day}, ${clock}`;
 }
 
@@ -573,7 +578,7 @@ function commitEditor() {
     save();
   }
   syncUncheckButton();
-  $('#saved').textContent = `Saved ${now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  $('#saved').textContent = `Saved ${clockText(now())}`;
 }
 
 function commitSoon() {
@@ -787,7 +792,7 @@ async function runSync(interactive) {
     saveLocal(data);
     scheduleNativeReminders();
     scheduleWidgetPush();
-    const time = now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    const time = clockText(now());
     setStatus(`Synced at ${time} to ${PROVIDER_LABELS[syncConfig.provider]}`);
     renderAll();
   } catch (err) {
