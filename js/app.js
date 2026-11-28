@@ -367,11 +367,18 @@ function cardEl(n) {
     if (selected.size) toggleSelect(n.id);
     else open();
   });
-  card.addEventListener('pointerdown', () => {
+  // Long press = hold still for 450 ms. A touch screen sends tiny pointermove events
+  // even for a steady finger, so only real movement (more than 10 px) cancels the press.
+  let start = null;
+  card.addEventListener('pointerdown', (e) => {
     clearTimeout(pressTimer);
+    start = { x: e.clientX, y: e.clientY };
     pressTimer = setTimeout(() => { pressFired = true; toggleSelect(n.id); }, 450);
   });
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'pointermove']) {
+  card.addEventListener('pointermove', (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) clearTimeout(pressTimer);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
     card.addEventListener(ev, () => clearTimeout(pressTimer));
   }
   card.addEventListener('contextmenu', (e) => e.preventDefault());
