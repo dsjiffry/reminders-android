@@ -43,8 +43,9 @@
             android:textColor="#9AA0A6"
             android:textSize="12sp" />
 
-        <!-- Spacer pushes the open button to the bottom edge. -->
-        <View
+        <!-- Spacer pushes the open button to the bottom edge. Widgets only allow certain views,
+             and android.view.View is not one of them, so use an empty FrameLayout. -->
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />
