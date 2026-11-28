@@ -123,6 +123,27 @@ function applyToSelected(change) {
   renderAll();
 }
 
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+// Delete the selected notes: to the trash from a normal view, forever from the trash (after a confirm).
+async function deleteSelected() {
+  const notes = selectedNotes();
+  if (!notes.length) return;
+  if (view === 'trash') {
+    const ok = await askConfirm('Delete forever?', `${plural(notes.length, 'note')} removed from this device and from synced copies. This cannot be undone.`, 'Delete forever');
+    if (!ok) return;
+    // Read the selection again: a sync may have restored a note while the dialog was open.
+    for (const n of selectedNotes()) if (n.trashed) purge(n);
+    selected.clear();
+    save();
+    renderAll();
+    return;
+  }
+  const ok = await askConfirm('Move to trash?', `${plural(notes.length, 'note')} will move to the trash. You can restore them from there.`, 'Move to trash');
+  if (!ok) return;
+  applyToSelected((n) => { n.trashed = true; n.pinned = false; });
+}
+
 // ---------- confirmation dialog ----------
 function askConfirm(title, text, okLabel = 'Delete') {
   $('#confTitle').textContent = title;
@@ -214,10 +235,18 @@ function renderAll() {
   sections.replaceChildren();
   const list = visibleNotes();
   $('#emptyTrash').hidden = view !== 'trash' || !list.length;
-  for (const id of [...selected]) if (!list.some((n) => n.id === id)) selected.delete(id);
+  const shown = new Set(list.map((n) => n.id));
+  for (const id of [...selected]) if (!shown.has(id)) selected.delete(id);
   $('#appBar').hidden = selected.size > 0;
   $('#selBar').hidden = selected.size === 0;
   $('#selCount').textContent = String(selected.size);
+  const inTrash = view === 'trash';
+  $('#selPin').hidden = inTrash;
+  $('#selArchive').hidden = inTrash;
+  $('#selRestore').hidden = !inTrash;
+  const trashLabel = inTrash ? 'Delete forever' : 'Move to trash';
+  $('#selTrash').title = trashLabel;
+  $('#selTrash').setAttribute('aria-label', trashLabel);
   const empty = $('#empty');
   empty.hidden = list.length > 0;
   const showingReminders = view === 'notes' && filter === 'reminders';
@@ -325,25 +354,27 @@ function cardEl(n) {
     card.append(actions);
   } else {
     card.tabIndex = 0;
-    card.addEventListener('click', () => {
-      if (pressFired) { pressFired = false; return; }
-      if (selected.size) toggleSelect(n.id);
-      else openEditor(n.id);
-    });
-    card.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter') return;
-      if (selected.size) toggleSelect(n.id);
-      else openEditor(n.id);
-    });
-    card.addEventListener('pointerdown', () => {
-      clearTimeout(pressTimer);
-      pressTimer = setTimeout(() => { pressFired = true; toggleSelect(n.id); }, 450);
-    });
-    for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'pointermove']) {
-      card.addEventListener(ev, () => clearTimeout(pressTimer));
-    }
-    card.addEventListener('contextmenu', (e) => e.preventDefault());
   }
+  // Selection works in every view. Only the normal views open the editor on a tap.
+  const open = () => { if (view !== 'trash') openEditor(n.id); };
+  card.addEventListener('click', () => {
+    if (pressFired) { pressFired = false; return; }
+    if (selected.size) toggleSelect(n.id);
+    else open();
+  });
+  card.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target !== card) return; // Enter on Restore/Delete inside the card is theirs
+    if (selected.size) toggleSelect(n.id);
+    else open();
+  });
+  card.addEventListener('pointerdown', () => {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => { pressFired = true; toggleSelect(n.id); }, 450);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'pointermove']) {
+    card.addEventListener(ev, () => clearTimeout(pressTimer));
+  }
+  card.addEventListener('contextmenu', (e) => e.preventDefault());
   return card;
 }
 
@@ -408,6 +439,7 @@ function openEditor(id, isNew = false) {
   $('#edTitle').value = n.title || '';
   $('#edBody').innerHTML = sanitizeHtml(n.body);
   $('#saved').textContent = '';
+  syncUncheckButton();
   renderEditorMeta(n);
   $('#editor').showModal();
   syncSystemBars(); // the editor is open now, so the note's colour can be read
@@ -494,6 +526,11 @@ function renderEditorMeta(n) {
   syncSystemBars();
 }
 
+// "Uncheck all" shows only while the note has a checked checklist item.
+function syncUncheckButton() {
+  $('#edUncheck').hidden = !$('#edBody').querySelector('.checkline.checked');
+}
+
 // Copy editor fields into the note. Saves only when something changed.
 function commitEditor() {
   clearTimeout(commitTimer);
@@ -506,6 +543,7 @@ function commitEditor() {
     touch(n);
     save();
   }
+  syncUncheckButton();
   $('#saved').textContent = `Saved ${now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
 }
 
@@ -1078,7 +1116,16 @@ function wire() {
     applyToSelected((n) => { n.pinned = pin; });
   });
   $('#selArchive').addEventListener('click', () => applyToSelected((n) => { n.archived = true; n.pinned = false; }));
-  $('#selTrash').addEventListener('click', () => applyToSelected((n) => { n.trashed = true; n.pinned = false; }));
+  $('#selTrash').addEventListener('click', deleteSelected);
+  $('#selRestore').addEventListener('click', () => applyToSelected((n) => { n.trashed = false; }));
+  $('#selAll').addEventListener('click', () => {
+    for (const n of visibleNotes()) selected.add(n.id);
+    renderAll();
+  });
+  $('#edUncheck').addEventListener('click', () => {
+    $('#edBody').querySelectorAll('.checkline.checked').forEach((line) => line.classList.remove('checked'));
+    commitEditor();
+  });
   document.addEventListener('pointerup', () => setTimeout(() => { pressFired = false; }, 300));
 
   // Confirmation dialog
@@ -1178,7 +1225,8 @@ async function runImport(e) {
     }
     const { notes, counts } = notesFromFiles(files);
     if (!notes.length) {
-      status.textContent = 'Nothing to import. Choose the Takeout .zip or its Keep and Tasks JSON files.';
+      const left = counts.expired ? ` ${counts.expired} past tasks were left out.` : '';
+      status.textContent = `Nothing new to import.${left} Choose the Takeout .zip or its Keep and Tasks JSON files if you expected notes.`;
       return;
     }
     const { added, skipped } = addImported(data, notes);
@@ -1186,7 +1234,8 @@ async function runImport(e) {
       save(); // stored and synced like any other change
       renderAll();
     }
-    status.textContent = `Added ${added} notes (${counts.keep} from Keep, ${counts.tasks} tasks). ${skipped} were already imported, so skipped.`;
+    const expired = counts.expired ? ` ${counts.expired} past tasks were left out.` : '';
+    status.textContent = `Added ${added} notes (${counts.keep} from Keep, ${counts.tasks} tasks). ${skipped} were already imported, so skipped.${expired}`;
   } catch (err) {
     status.textContent = err.message || 'The import failed.';
   }

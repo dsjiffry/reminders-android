@@ -5,7 +5,7 @@
 // HTML copies of Keep notes are ignored: the JSON copies carry the same content.
 
 import { newNote, bumpVV, uid } from './model.js';
-import { localDateString } from './recurrence.js';
+import { localDateString, nextOccurrence } from './recurrence.js';
 
 // Keep colours that exist in this app. Google's BROWN has no match, so it becomes orange.
 const COLOR_MAP = {
@@ -97,76 +97,202 @@ export function keepToNote(k) {
 }
 
 // ---------- Google Tasks ----------
+// Google Tasks has no repeat setting. A task that appears again and again with the
+// same title (for example every Saturday and Sunday) becomes ONE note. Its dates are
+// turned back into a repeating reminder where the pattern is clear, and a list of
+// one-off reminders where it is not. Tasks whose reminders have all passed are not imported.
 
-// One task -> one note. Open tasks with a start time get a one-off reminder,
-// completed tasks are archived so the main list stays clean.
-export function taskToNote(task) {
-  const completed = task.status === 'completed';
+const pad = (n) => String(n).padStart(2, '0');
+const DAY_MS = 86400000;
+
+// Comparison key for titles: "S", " s " and "S" in a different case are the same task.
+const titleKey = (t) => String(t.title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+// A task's start as { date: 'YYYY-MM-DD', time: 'HH:mm' | null }, or null when it has none.
+function occurrenceOf(task) {
   const start = task.scheduled_time?.['0']?.start;
-  let reminder = null;
-  if (!completed && start) {
-    const d = new Date(start);
-    const allDayUtc = /T00:00:00(\.0+)?Z$/.test(start); // Google's all-day tasks are stored as UTC midnight
-    const date = allDayUtc ? start.slice(0, 10) : localDateString(d);
-    const time = allDayUtc ? null : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    const [y, m, day] = date.split('-').map(Number);
-    reminder = {
-      date,
-      time,
-      repeat: { freq: 'none', interval: 1, weekdays: [1], monthDay: day, month: m },
-      doneThrough: null,
-    };
+  if (!start) return null;
+  const d = new Date(start);
+  if (Number.isNaN(d.getTime())) return null;
+  // Google's all-day tasks are stored as UTC midnight: keep the date, no time.
+  if (/T00:00:00(\.0+)?Z$/.test(start)) return { date: start.slice(0, 10), time: null };
+  return { date: localDateString(d), time: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+}
+
+// 'YYYY-MM-DD' -> calendar parts. Day arithmetic uses UTC so daylight saving never shifts a date.
+function parseYmd(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const utcDay = Date.UTC(y, m - 1, d) / DAY_MS;
+  return { y, m, d, day: utcDay, wd: new Date(Date.UTC(y, m - 1, d)).getUTCDay() };
+}
+
+// Finds a repeat that explains the dates, or null. `dates` is sorted and unique.
+// Four or more dates are needed, so a few one-off tasks never turn into a repeat.
+export function repeatFor(dates) {
+  const n = dates.length;
+  if (n < 4) return null;
+  const parts = dates.map(parseYmd);
+  const first = parts[0];
+  const last = parts[n - 1];
+
+  // Every day in a row.
+  if (last.day - first.day + 1 === n) return { freq: 'daily' };
+
+  // Same month and day in different years, e.g. a yearly reminder.
+  const years = new Set(parts.map((p) => p.y));
+  if (years.size === n && parts.every((p) => p.m === first.m && p.d === first.d)) {
+    return { freq: 'yearly', month: first.m, monthDay: first.d };
   }
-  const stamp = new Date().toISOString();
+
+  // Same day of the month, once per month, with most months covered.
+  const months = new Set(parts.map((p) => p.y * 12 + p.m));
+  const spanMonths = (last.y * 12 + last.m) - (first.y * 12 + first.m) + 1;
+  if (months.size === n && parts.every((p) => p.d === first.d) && n / spanMonths >= 0.6) {
+    return { freq: 'monthly', monthDay: first.d };
+  }
+
+  // Some weekdays every week, e.g. Saturday and Sunday. Over at least three weeks,
+  // about half of the expected days must be present (finished tasks may be missing).
+  const weekdays = [...new Set(parts.map((p) => p.wd))].sort((a, b) => a - b);
+  const mondayOf = (p) => p.day - ((p.wd + 6) % 7);
+  const weeks = Math.round((mondayOf(last) - mondayOf(first)) / 7) + 1;
+  if (weeks >= 3 && n / (weeks * weekdays.length) >= 0.5) return { freq: 'weekly', weekdays };
+
+  return null;
+}
+
+// Reminders for the dates of one time of day. `today` is 'YYYY-MM-DD' on this phone.
+function remindersFor(dates, time, today) {
+  const repeat = repeatFor(dates);
+  if (!repeat) {
+    return dates.map((date) => ({ date, time, repeat: { freq: 'none', interval: 1, weekdays: [1] }, doneThrough: null }));
+  }
+  // A repeat never ends on its own, so it only comes in while its last recorded date is not yet past.
+  if (dates[dates.length - 1] < today) return [];
+  const p = parseYmd(dates[0]);
+  return [{
+    date: dates[0],
+    time,
+    repeat: {
+      freq: repeat.freq,
+      interval: 1,
+      weekdays: repeat.weekdays || [p.wd],
+      monthDay: repeat.monthDay || p.d,
+      month: repeat.month || p.m,
+    },
+    doneThrough: null,
+  }];
+}
+
+// One group of tasks with the same title -> one note, or null when nothing is left to remind of.
+function groupToNote(tasks, now) {
+  const occ = tasks.map(occurrenceOf).filter(Boolean);
+  const byTime = new Map(); // time ('' for all day) -> dates
+  for (const o of occ) {
+    const k = o.time ?? '';
+    if (!byTime.has(k)) byTime.set(k, new Set());
+    byTime.get(k).add(o.date);
+  }
+  // A task that is already completed never alerts, so a group that is all completed gets no reminders.
+  const allDone = tasks.every((t) => t.status === 'completed');
+  const today = localDateString(now);
+  let reminders = [];
+  if (!allDone) {
+    for (const [k, dates] of byTime) reminders.push(...remindersFor([...dates].sort(), k || null, today));
+  }
+  // Keep only one-off reminders that still have an upcoming alert.
+  reminders = reminders.filter((r) => r.repeat.freq !== 'none' || nextOccurrence(r, now));
+
+  // Every task is dated and none is still upcoming: all expired or done, so nothing to import.
+  if (occ.length === tasks.length && !reminders.length) return null;
+
+  const stamps = tasks.flatMap((t) => [t.created, t.updated]).filter(Boolean).sort();
+  const created = stamps[0] || now.toISOString();
+  const updated = stamps[stamps.length - 1] || created;
   const note = newNote({
-    title: task.title || '',
+    title: String(tasks[0].title).trim(),
     body: '',
-    archived: completed,
-    reminders: reminder ? [{ ...reminder, id: uid() }] : [],
-    createdAt: task.created || task.updated || stamp,
-    updatedAt: task.updated || task.created || stamp,
-    importKey: `task:${task.id || `${task.title}|${task.created}`}`,
+    archived: tasks.every((t) => t.status === 'completed'),
+    reminders: reminders.map((r) => ({ ...r, id: uid() })),
+    createdAt: created,
+    updatedAt: updated,
+    importKey: `tasks:${titleKey(tasks[0])}`,
   });
   bumpVV(note);
   return note;
 }
 
-// Tasks.json: { items: [ { title, items: [ task, ... ] }, ... ] }
-export function tasksToNotes(json) {
-  const notes = [];
-  for (const list of json.items || []) {
-    for (const task of list?.items || []) {
-      if (task && task.title) notes.push(taskToNote(task));
-    }
+// Tasks from every list in one or more Tasks.json files -> one note per distinct title.
+// Returns { notes, expired } where expired counts titles left out because they have passed.
+export function tasksToNotes(tasks, now = new Date()) {
+  const groups = new Map();
+  for (const task of tasks) {
+    if (!task || !task.title) continue;
+    const k = titleKey(task);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(task);
   }
-  return notes;
+  const notes = [];
+  let expired = 0;
+  for (const group of groups.values()) {
+    const note = groupToNote(group, now);
+    if (note) notes.push(note); else expired++;
+  }
+  return { notes, expired };
+}
+
+// Tasks.json: { items: [ { title, items: [ task, ... ] }, ... ] }
+export function tasksFromJson(json) {
+  const out = [];
+  for (const list of json?.items || []) {
+    for (const task of list?.items || []) if (task) out.push(task);
+  }
+  return out;
 }
 
 // ---------- deciding what each file is ----------
 
-export function notesFromJsonText(name, text) {
+// Returns { kind: 'keep' | 'tasks' | 'skip', notes, tasks }.
+// Tasks are returned raw so that files can be grouped together (see notesFromFiles).
+export function readJsonFile(name, text) {
+  const skip = { kind: 'skip', notes: [], tasks: [] };
   let json;
-  try { json = JSON.parse(text); } catch { return { kind: 'skip', notes: [] }; }
-  if (!json || typeof json !== 'object') return { kind: 'skip', notes: [] };
+  try { json = JSON.parse(text); } catch { return skip; }
+  if (!json || typeof json !== 'object') return skip;
   const isTasks = Array.isArray(json.items) && json.items.some((l) => Array.isArray(l?.items));
-  if (isTasks || /\/Tasks\//.test(name)) return { kind: 'tasks', notes: tasksToNotes(json) };
-  if (json && typeof json === 'object' && ('textContent' in json || 'listContent' in json || 'createdTimestampUsec' in json || 'title' in json)) {
+  if (isTasks || /\/Tasks\//.test(name)) return { kind: 'tasks', notes: [], tasks: tasksFromJson(json) };
+  if ('textContent' in json || 'listContent' in json || 'createdTimestampUsec' in json || 'title' in json) {
     const note = keepToNote(json);
-    return { kind: 'keep', notes: note ? [note] : [] };
+    return { kind: 'keep', notes: note ? [note] : [], tasks: [] };
   }
-  return { kind: 'skip', notes: [] };
+  return skip;
 }
 
-// files: [{ name, text }]. Returns notes and counts by kind.
-export function notesFromFiles(files) {
-  const counts = { keep: 0, tasks: 0, skipped: 0 };
+// Single-file convenience: notes from one JSON file.
+export function notesFromJsonText(name, text, now = new Date()) {
+  const r = readJsonFile(name, text);
+  if (r.kind !== 'tasks') return r;
+  const { notes, expired } = tasksToNotes(r.tasks, now);
+  return { kind: 'tasks', notes, expired };
+}
+
+// files: [{ name, text }]. Returns notes, counts by kind, and how many expired task titles were skipped.
+export function notesFromFiles(files, now = new Date()) {
+  const counts = { keep: 0, tasks: 0, skipped: 0, expired: 0 };
   const notes = [];
+  const tasks = [];
   for (const f of files) {
     let r;
-    try { r = notesFromJsonText(f.name, f.text); } catch { r = { kind: 'skip', notes: [] }; }
-    counts[r.kind === 'skip' ? 'skipped' : r.kind] += r.kind === 'skip' ? 1 : r.notes.length;
-    notes.push(...r.notes);
+    try { r = readJsonFile(f.name, f.text); } catch { r = { kind: 'skip', notes: [], tasks: [] }; }
+    if (r.kind === 'skip') { counts.skipped++; continue; }
+    if (r.kind === 'keep') { counts.keep += r.notes.length; notes.push(...r.notes); }
+    tasks.push(...r.tasks);
   }
+  // Tasks are grouped across all files, so the same task in two lists still becomes one note.
+  const taskResult = tasksToNotes(tasks, now);
+  counts.tasks = taskResult.notes.length;
+  counts.expired = taskResult.expired;
+  notes.push(...taskResult.notes);
   return { notes, counts };
 }
 

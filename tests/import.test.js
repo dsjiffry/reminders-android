@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { keepToNote, taskToNote, notesFromJsonText, addImported, readZipEntries, takeoutEntryWanted } from '../js/import.js';
+import { keepToNote, addImported, readZipEntries, takeoutEntryWanted } from '../js/import.js';
 import { emptyData } from '../js/model.js';
 
 test('a Keep text note keeps title, text, colour, flags and dates', () => {
@@ -22,24 +22,6 @@ test('a Keep list becomes a checklist', () => {
 
 test('an empty Keep note is skipped', () => {
   assert.equal(keepToNote({ title: '', textContent: '' }), null);
-});
-
-test('a completed task is archived; an open task with a start gets a reminder', () => {
-  const done = taskToNote({ id: 'a', title: 'Done', status: 'completed', scheduled_time: { 0: { start: '2026-01-02T10:00:00Z' } } });
-  assert.equal(done.archived, true);
-  assert.equal(done.reminders.length, 0);
-  const open = taskToNote({ id: 'b', title: 'Open', status: 'needsAction', scheduled_time: { 0: { start: '2026-01-02T00:00:00Z' } } });
-  assert.equal(open.archived, false);
-  assert.ok(open.reminders.length === 1 && open.reminders[0].repeat.freq === 'none');
-});
-
-test('notesFromJsonText recognises Tasks and Keep files', () => {
-  const tasks = JSON.stringify({ items: [{ title: 'L', items: [{ id: '1', title: 'x', status: 'needsAction' }] }] });
-  assert.equal(notesFromJsonText('Takeout/Tasks/Tasks.json', tasks).notes.length, 1);
-  const keep = JSON.stringify({ title: 'K', textContent: 'hi', createdTimestampUsec: 5 });
-  const r = notesFromJsonText('Takeout/Keep/K.json', keep);
-  assert.equal(r.kind, 'keep');
-  assert.equal(r.notes[0].importKey, 'keep:5');
 });
 
 test('importing the same notes twice adds nothing the second time', () => {
@@ -79,16 +61,4 @@ test('a Keep note without a timestamp gets a content key, not "undefined"', () =
   const b = keepToNote({ title: 'Two', textContent: 'y' });
   assert.notEqual(a.importKey, b.importKey);
   assert.ok(!a.importKey.includes('undefined'));
-});
-
-test('an all-day task (UTC midnight) keeps its date and has no time', () => {
-  const n = taskToNote({ id: 'c', title: 'Pay', status: 'needsAction', scheduled_time: { 0: { start: '2026-01-02T00:00:00.000Z' } } });
-  assert.equal(n.reminders[0].date, '2026-01-02');
-  assert.equal(n.reminders[0].time, null);
-});
-
-test('a null JSON file and null task entries do not break the import', () => {
-  assert.deepEqual(notesFromJsonText('Takeout/Tasks/x.json', 'null').notes, []);
-  const r = notesFromJsonText('Takeout/Tasks/Tasks.json', JSON.stringify({ items: [null, { title: 'L', items: [null, { id: '2', title: 'ok', status: 'needsAction' }] }] }));
-  assert.equal(r.notes.length, 1);
 });

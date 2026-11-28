@@ -48,9 +48,11 @@
       <header class="selbar" id="selBar" hidden>
         <button class="icon-btn" id="selClose" aria-label="Cancel selection" title="Cancel" data-icon="x"></button>
         <span class="sel-count" id="selCount"></span>
+        <button class="icon-btn" id="selAll" aria-label="Select all" title="Select all" data-icon="check-square"></button>
         <button class="icon-btn" id="selPin" aria-label="Pin" title="Pin" data-icon="pin"></button>
         <button class="icon-btn" id="selArchive" aria-label="Archive" title="Archive" data-icon="archive"></button>
-        <button class="icon-btn" id="selTrash" aria-label="Delete" title="Move to trash" data-icon="trash"></button>
+        <button class="btn sel-text" id="selRestore" hidden>Restore</button>
+        <button class="icon-btn" id="selTrash" aria-label="Move to trash" title="Move to trash" data-icon="trash"></button>
       </header>
 
       <div class="content-head">
@@ -103,6 +105,7 @@
         <div class="colors" id="colors"></div>
         <span class="saved" id="saved"></span>
         <button class="btn" id="edArchive">Archive</button>
+        <button class="btn" id="edUncheck" hidden>Uncheck all</button>
         <button class="btn danger" id="edTrash">Delete</button>
         <button class="btn primary" id="edDone">Done</button>
       </div>
