@@ -1,0 +1,30 @@
+# Dependencies and generated web output
+node_modules/
+www/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+
+# Android build output and local machine files
+android/build/
+android/app/build/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+
+# Signing secrets: never commit these
+android/release.keystore
+android/keystore.properties
+*.keystore
+*.jks
+google-services.json
+
+# Editor and OS files
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store

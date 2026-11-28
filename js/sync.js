@@ -1,0 +1,91 @@
+// Sync to a GitHub repository (public or private) as an encrypted file.
+// Only ciphertext ever leaves the device.
+
+import { encryptJson, decryptJson, textToB64, b64ToText } from './crypto.js';
+import { mergeData } from './model.js';
+
+const CONFIG_KEY = 'reminders.sync';
+export const PROVIDER_LABELS = { github: 'GitHub' };
+
+export class SyncError extends Error {
+  constructor(message, conflict = false) {
+    super(message);
+    this.conflict = conflict;
+  }
+}
+
+export function loadSyncConfig() {
+  try {
+    return JSON.parse(localStorage.getItem(CONFIG_KEY)) || { provider: '' };
+  } catch {
+    return { provider: '' };
+  }
+}
+
+export function saveSyncConfig(cfg) {
+  localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+}
+
+// ---------- GitHub (Contents API) ----------
+
+function ghUrl(cfg) {
+  const path = cfg.github.path.split('/').map(encodeURIComponent).join('/');
+  return `https://api.github.com/repos/${encodeURIComponent(cfg.github.owner)}/${encodeURIComponent(cfg.github.repo)}/contents/${path}`;
+}
+
+function ghHeaders(cfg) {
+  return {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${cfg.github.token}`,
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+}
+
+async function ghPull(cfg) {
+  const branch = encodeURIComponent(cfg.github.branch || 'main');
+  const res = await fetch(`${ghUrl(cfg)}?ref=${branch}`, { headers: ghHeaders(cfg) });
+  if (res.status === 404) return { text: null, meta: {} };
+  if (!res.ok) throw new SyncError(`GitHub read failed (${res.status}). Check owner, repo, path and token.`);
+  const json = await res.json();
+  return { text: b64ToText(json.content.replace(/\s/g, '')), meta: { sha: json.sha } };
+}
+
+async function ghPush(cfg, text, meta) {
+  const body = {
+    message: 'Update reminders sync',
+    content: textToB64(text),
+    branch: cfg.github.branch || 'main',
+  };
+  if (meta.sha) body.sha = meta.sha;
+  const res = await fetch(ghUrl(cfg), {
+    method: 'PUT',
+    headers: { ...ghHeaders(cfg), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 409 || res.status === 422) throw new SyncError('GitHub copy changed during sync.', true);
+  if (!res.ok) throw new SyncError(`GitHub write failed (${res.status}). The token needs Contents read and write access.`);
+}
+
+const PROVIDERS = {
+  github: { pull: (cfg) => ghPull(cfg), push: (cfg, text, meta) => ghPush(cfg, text, meta) },
+};
+
+// Pull, merge with local data, encrypt, push. Returns the merged data.
+// If the remote copy changed while we were syncing, retry (up to 3 times).
+export async function syncNow({ data, password, config }) {
+  const provider = PROVIDERS[config.provider];
+  if (!provider) throw new SyncError('Choose GitHub as the sync location first.');
+  if (!password) throw new SyncError('Enter your sync password first.');
+
+  for (let attempt = 1; ; attempt++) {
+    const { text: remoteText, meta } = await provider.pull(config);
+    const merged = remoteText ? mergeData(data, await decryptJson(remoteText, password)) : data;
+    const encrypted = await encryptJson(merged, password);
+    try {
+      await provider.push(config, encrypted, meta);
+      return merged;
+    } catch (err) {
+      if (!(err instanceof SyncError && err.conflict) || attempt >= 3) throw err;
+    }
+  }
+}

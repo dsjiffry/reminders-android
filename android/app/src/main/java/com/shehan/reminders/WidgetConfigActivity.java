@@ -1,0 +1,57 @@
+package com.shehan.reminders;
+
+import android.app.Activity;
+import android.appwidget.AppWidgetManager;
+import android.content.Intent;
+import android.os.Bundle;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+// Shown when a widget is added: pick which note it should display.
+public class WidgetConfigActivity extends Activity {
+    private int widgetId = AppWidgetManager.INVALID_APPWIDGET_ID;
+    private final List<String> noteIds = new ArrayList<>();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setResult(RESULT_CANCELED);
+
+        Bundle extras = getIntent().getExtras();
+        if (extras != null) {
+            widgetId = extras.getInt(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
+        }
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            finish();
+            return;
+        }
+
+        List<String> titles = new ArrayList<>();
+        JSONArray notes = WidgetStore.notes(this);
+        for (int i = 0; i < notes.length(); i++) {
+            JSONObject n = notes.optJSONObject(i);
+            if (n == null) continue;
+            noteIds.add(n.optString("id"));
+            String t = n.optString("title", "");
+            titles.add(t.isEmpty() ? "Untitled note" : t);
+        }
+        if (titles.isEmpty()) titles.add("Open the app once to load your notes");
+
+        ListView list = new ListView(this);
+        list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, titles));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= noteIds.size()) return;
+            WidgetStore.setNoteFor(this, widgetId, noteIds.get(position));
+            NoteWidgetProvider.updateWidget(this, AppWidgetManager.getInstance(this), widgetId);
+            setResult(RESULT_OK, new Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId));
+            finish();
+        });
+        setContentView(list);
+    }
+}

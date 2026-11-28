@@ -1,0 +1,117 @@
+// Rich-text helpers for notes.
+// Notes are stored as a small HTML subset: b, strong, i, em, u, ul, ol, li,
+// div, p, br, span. Anything else is stripped, which keeps stored HTML safe.
+
+const ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'BR', 'DIV', 'P', 'UL', 'OL', 'LI', 'SPAN']);
+const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'IMG']);
+const ALLOWED_CLASSES = new Set(['checkline', 'checked', 'box', 'check-text']);
+const ZWSP = '​';
+
+export function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  cleanChildren(doc.body);
+  return doc.body.innerHTML;
+}
+
+function cleanChildren(parent) {
+  for (const node of [...parent.childNodes]) {
+    if (node.nodeType === Node.TEXT_NODE) continue;
+    if (node.nodeType !== Node.ELEMENT_NODE || DROP_TAGS.has(node.tagName)) {
+      node.remove();
+      continue;
+    }
+    cleanChildren(node);
+    if (!ALLOWED_TAGS.has(node.tagName)) {
+      node.replaceWith(...node.childNodes);
+      continue;
+    }
+    // Drop every attribute except a few class names we use for checklists.
+    const classes = [...node.classList].filter((c) => ALLOWED_CLASSES.has(c));
+    for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
+    if (classes.length) node.setAttribute('class', classes.join(' '));
+  }
+}
+
+// Plain text for card previews and search. Checklists show ☐ / ☑ markers.
+export function plainPreview(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  for (const line of doc.body.querySelectorAll('.checkline')) {
+    line.prepend(doc.createTextNode(line.classList.contains('checked') ? '☑ ' : '☐ '));
+  }
+  for (const li of doc.body.querySelectorAll('li')) li.prepend(doc.createTextNode('• '));
+  for (const br of doc.body.querySelectorAll('br')) br.replaceWith('\n');
+  for (const block of doc.body.querySelectorAll('div, p, li')) block.append('\n');
+  return doc.body.textContent.replaceAll(ZWSP, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function makeCheckline(text = '', checked = false) {
+  const line = document.createElement('div');
+  line.className = 'checkline' + (checked ? ' checked' : '');
+  line.innerHTML = '<span class="box"></span><span class="check-text"></span>';
+  line.querySelector('.check-text').textContent = text || ZWSP;
+  return line;
+}
+
+function placeCaret(el) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(true);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+// Insert a checklist line after the block the caret is in.
+export function insertCheckline(editor) {
+  editor.focus();
+  const line = makeCheckline('');
+  const sel = window.getSelection();
+  let node = sel && sel.rangeCount ? sel.anchorNode : null;
+  if (node && editor.contains(node) && node !== editor) {
+    while (node.parentNode && node.parentNode !== editor) node = node.parentNode;
+    node.after(line);
+  } else {
+    editor.append(line);
+  }
+  placeCaret(line.querySelector('.check-text'));
+}
+
+function currentCheckline(editor) {
+  const sel = window.getSelection();
+  let node = sel?.anchorNode;
+  if (!node) return null;
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const line = el?.closest('.checkline');
+  return line && editor.contains(line) ? line : null;
+}
+
+// Wire up checkbox behaviour: click the box to tick it, Enter starts a new
+// checklist line, and Enter on an empty line leaves the checklist.
+export function bindEditor(editor, onChange) {
+  editor.addEventListener('click', (e) => {
+    const box = e.target.closest?.('.box');
+    if (box && editor.contains(box)) {
+      box.parentElement.classList.toggle('checked');
+      onChange();
+    }
+  });
+
+  editor.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    const line = currentCheckline(editor);
+    if (!line) return;
+    e.preventDefault();
+    const empty = line.textContent.replaceAll(ZWSP, '').trim() === '';
+    if (empty) {
+      const div = document.createElement('div');
+      div.append(document.createElement('br'));
+      line.replaceWith(div);
+      placeCaret(div);
+    } else {
+      const next = makeCheckline('');
+      line.after(next);
+      placeCaret(next.querySelector('.check-text'));
+    }
+    onChange();
+  });
+}

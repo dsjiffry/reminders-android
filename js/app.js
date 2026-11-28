@@ -1,0 +1,968 @@
+// UI wiring: views, note cards, editor, reminders, settings and sync status.
+
+import { loadLocal, saveLocal, newNote, mergeData } from './model.js';
+import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
+import { sanitizeHtml, plainPreview, bindEditor, insertCheckline } from './editor.js';
+import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
+import { icon, hydrateIcons } from './icons.js';
+import {
+  canUpdate, checkForUpdate, checkIsDue, currentVersion, downloadUpdate, installUpdate,
+} from './update.js';
+import {
+  syncNow, loadSyncConfig, saveSyncConfig, PROVIDER_LABELS,
+} from './sync.js';
+
+const $ = (sel) => document.querySelector(sel);
+const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
+const VIEW_TITLES = { notes: 'Notes', reminders: 'Reminders', archive: 'Archive', trash: 'Trash' };
+const EMPTY_TEXT = {
+  notes: 'Notes you add will show up here.',
+  archive: 'Archived notes live here.',
+  trash: 'Nothing in the trash.',
+};
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
+const DAY_MS = 86400000;
+
+let data = loadLocal();
+let view = 'notes';
+let filter = 'all';                    // 'all' or 'reminders' (notes that have a reminder)
+let query = '';
+let editingId = null;
+let editingIsNew = false;
+let lastFingerprint = '';
+let syncPassword = '';                 // kept in memory only
+let syncConfig = loadSyncConfig();
+let selectedWeekdays = new Set([1]);
+let autoSyncTimer = null;
+let commitTimer = null;
+
+// ---------- small helpers ----------
+
+const now = () => new Date();
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const activeNotes = () => Object.values(data.notes).filter((n) => !n.deletedAt);
+const touch = (n) => { n.updatedAt = new Date().toISOString(); };
+const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
+const clampInt = (v, min, max, fallback) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const fingerprint = (n) => JSON.stringify([n.title, n.body, n.reminder, n.color, n.pinned, n.archived, n.trashed]);
+const cur = () => (editingId ? data.notes[editingId] : null);
+const ZWSP = '​';
+const isBlank = (n) => !n.title.trim() && !plainPreview(n.body).replace(/[☐☑•\s]/g, '') && !n.reminder;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function chip(text, cls = 'chip') {
+  return el('span', cls, text);
+}
+
+function button(label, onClick, cls = 'btn') {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+  return b;
+}
+
+function save() {
+  saveLocal(data);
+  scheduleAutoSync();
+  scheduleNativeReminders();
+  scheduleWidgetPush();
+}
+
+let widgetTimer = null;
+
+// ---------- selection (long-press a note, then act on several) ----------
+const selected = new Set();
+let pressTimer = null;
+let pressFired = false;   // a long press just selected a card; swallow the click that follows
+
+function toggleSelect(id) {
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  renderAll();
+}
+
+function clearSelection() {
+  if (!selected.size) return;
+  selected.clear();
+  renderAll();
+}
+
+function selectedNotes() {
+  return [...selected].map((id) => data.notes[id]).filter((n) => n && !n.deletedAt);
+}
+
+function applyToSelected(change) {
+  for (const n of selectedNotes()) { change(n); touch(n); }
+  selected.clear();
+  save();
+  renderAll();
+}
+
+// ---------- confirmation dialog ----------
+function askConfirm(title, text, okLabel = 'Delete') {
+  $('#confTitle').textContent = title;
+  $('#confText').textContent = text;
+  $('#confYes').textContent = okLabel;
+  const dlg = $('#confirm');
+  dlg.showModal();
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'yes'), { once: true });
+  });
+}
+function scheduleWidgetPush() {
+  if (!isNative()) return;
+  clearTimeout(widgetTimer);
+  widgetTimer = setTimeout(() => pushWidgetSnapshot(data), 800);
+}
+
+// Apply checkbox taps made on the widget to the matching notes.
+async function applyWidgetToggles() {
+  const pending = await takePendingToggles();
+  if (!pending.length) return false;
+  for (const { noteId, idx } of pending) {
+    const n = data.notes[noteId];
+    if (!n || n.deletedAt) continue;
+    const doc = new DOMParser().parseFromString(`<body>${n.body}</body>`, 'text/html');
+    const line = doc.body.querySelectorAll('.checkline')[idx];
+    if (!line) continue;
+    line.classList.toggle('checked');
+    n.body = sanitizeHtml(doc.body.innerHTML);
+    touch(n);
+  }
+  saveLocal(data);
+  return true;
+}
+
+// Permanently delete: keep a tombstone so the deletion syncs to other devices.
+function purge(n) {
+  const t = new Date().toISOString();
+  Object.assign(n, { title: '', body: '', reminder: null, pinned: false, deletedAt: t, updatedAt: t });
+}
+
+// Status of a reminder right now: upcoming, done, or overdue (one-off that passed).
+function reminderStatus(r) {
+  const next = nextFor(r, now());
+  if (next) return { kind: 'upcoming', at: next };
+  const done = !!r.doneThrough && new Date(r.doneThrough) >= startOf(r);
+  return { kind: done ? 'done' : 'overdue', at: startOf(r) };
+}
+
+function formatWhen(d, allDay = false) {
+  const diff = Math.round((dayStart(d) - dayStart(now())) / DAY_MS);
+  let day;
+  if (diff === 0) day = 'Today';
+  else if (diff === 1) day = 'Tomorrow';
+  else if (diff === -1) day = 'Yesterday';
+  else {
+    day = d.toLocaleDateString(undefined, {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: d.getFullYear() === now().getFullYear() ? undefined : 'numeric',
+    });
+  }
+  const clock = allDay ? 'All day' : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return `${day}, ${clock}`;
+}
+
+// ---------- views ----------
+
+function visibleNotes() {
+  const q = query.trim().toLowerCase();
+  return activeNotes().filter((n) => {
+    if (q && !`${n.title} ${plainPreview(n.body)}`.toLowerCase().includes(q)) return false;
+    if (view === 'notes') return !n.archived && !n.trashed && (filter === 'all' || !!n.reminder);
+    if (view === 'archive') return n.archived && !n.trashed;
+    return n.trashed;
+  });
+}
+
+function renderAll() {
+  // "Reminders" is Notes filtered to notes that have a reminder.
+  const current = view === 'notes' ? (filter === 'reminders' ? 'reminders' : 'notes') : view;
+  document.querySelectorAll('.drawer-nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.key === current));
+  $('#viewTitle').textContent = VIEW_TITLES[current];
+  $('#emptyTrash').hidden = view !== 'trash';
+
+  const sections = $('#sections');
+  sections.replaceChildren();
+  const list = visibleNotes();
+  for (const id of [...selected]) if (!list.some((n) => n.id === id)) selected.delete(id);
+  $('#appBar').hidden = selected.size > 0;
+  $('#selBar').hidden = selected.size === 0;
+  $('#selCount').textContent = String(selected.size);
+  const empty = $('#empty');
+  empty.hidden = list.length > 0;
+  const showingReminders = view === 'notes' && filter === 'reminders';
+  empty.textContent = showingReminders ? 'Add a reminder to any note and it will appear here.' : EMPTY_TEXT[view];
+  if (!list.length) return;
+
+  if (showingReminders) {
+    renderReminders(sections, list);
+  } else if (view === 'notes') {
+    const pinned = list.filter((n) => n.pinned);
+    const others = list.filter((n) => !n.pinned);
+    if (pinned.length) sections.append(sectionEl('Pinned', pinned));
+    if (others.length) sections.append(sectionEl(pinned.length ? 'Others' : '', others));
+  } else {
+    sections.append(sectionEl('', list));
+  }
+}
+
+function sectionEl(title, notes) {
+  const wrap = document.createElement('section');
+  if (title) wrap.append(el('div', 'section-title', title));
+  const grid = el('div', 'grid');
+  grid.append(...notes.slice().sort(byRecent).map(cardEl));
+  wrap.append(grid);
+  return wrap;
+}
+
+// Keep-style reminder chip on cards: blue tick + time, red when overdue.
+function reminderChip(r) {
+  const s = reminderStatus(r);
+  if (s.kind === 'done') return chip('Done', 'chip done');
+  const repeats = r.repeat?.freq && r.repeat.freq !== 'none' ? ' ⟳' : '';
+  const label = `${s.kind === 'overdue' ? 'Overdue · ' : ''}${formatWhen(s.at, !r.time)}${repeats}`;
+  const c = chip(label, `chip${s.kind === 'overdue' ? ' danger' : ''}`);
+  c.prepend(el('span', 'rchk'));
+  return c;
+}
+
+// Lines of a note for its card: checkbox rows and plain text rows.
+function bodyItems(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  const items = [];
+  for (const node of doc.body.childNodes) {
+    if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('checkline')) {
+      const text = (node.querySelector('.check-text')?.textContent || '').replaceAll(ZWSP, '').trim();
+      items.push({ text, box: true, checked: node.classList.contains('checked') });
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      for (const text of plainPreview(node.outerHTML).split('\n')) if (text.trim()) items.push({ text, box: false });
+    } else {
+      const text = node.textContent.replaceAll(ZWSP, '').trim();
+      if (text) items.push({ text, box: false });
+    }
+  }
+  return items;
+}
+
+function cardEl(n) {
+  const card = el('article', 'card');
+  card.dataset.color = n.color || 'default';
+  if (selected.has(n.id)) card.classList.add('selected');
+  if (n.pinned) {
+    const pinIco = el('span', 'pin-ico');
+    pinIco.innerHTML = icon('pin');
+    card.append(pinIco);
+  }
+
+  if (n.title) card.append(el('h3', '', n.title));
+  const items = bodyItems(n.body);
+  if (items.some((i) => i.box)) {
+    const list = el('div', 'ck-list');
+    for (const it of items.slice(0, 12)) {
+      const row = el('div', `ck-row${it.box ? '' : ' plain'}${it.checked ? ' checked' : ''}`);
+      if (it.box) row.append(el('span', 'ck-box'));
+      row.append(el('span', 'ck-text', it.text));
+      list.append(row);
+    }
+    if (items.length > 12) list.append(el('div', 'ck-more', `+${items.length - 12} more`));
+    card.append(list);
+  } else {
+    const preview = plainPreview(n.body);
+    if (preview) card.append(el('div', 'preview', preview));
+  }
+
+  const meta = el('div', 'meta');
+  if (n.reminder) meta.append(reminderChip(n.reminder));
+  if (meta.childElementCount) card.append(meta);
+
+  if (view === 'trash') {
+    const actions = el('div', 'actions');
+    actions.append(
+      button('Restore', () => { n.trashed = false; touch(n); save(); renderAll(); }),
+      button('Delete forever', async () => {
+        if (!(await askConfirm('Delete forever?', 'This note is removed from this device and from synced copies.', 'Delete forever'))) return;
+        purge(n); save(); renderAll();
+      }, 'btn danger'),
+    );
+    card.append(actions);
+  } else {
+    card.tabIndex = 0;
+    card.addEventListener('click', () => {
+      if (pressFired) { pressFired = false; return; }
+      if (selected.size) toggleSelect(n.id);
+      else openEditor(n.id);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (selected.size) toggleSelect(n.id);
+      else openEditor(n.id);
+    });
+    card.addEventListener('pointerdown', () => {
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(() => { pressFired = true; toggleSelect(n.id); }, 450);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'pointermove']) {
+      card.addEventListener(ev, () => clearTimeout(pressTimer));
+    }
+    card.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  return card;
+}
+
+function renderReminders(container, notes) {
+  const groups = { overdue: [], upcoming: [], done: [] };
+  for (const n of notes) {
+    const s = reminderStatus(n.reminder);
+    groups[s.kind].push({ n, s });
+  }
+  groups.upcoming.sort((a, b) => a.s.at - b.s.at);
+  groups.overdue.sort((a, b) => b.s.at - a.s.at);
+
+  const titles = { overdue: 'Overdue', upcoming: 'Upcoming', done: 'Done' };
+  for (const key of ['overdue', 'upcoming', 'done']) {
+    if (!groups[key].length) continue;
+    const wrap = document.createElement('section');
+    wrap.append(el('div', 'section-title', titles[key]));
+    const list = el('div', 'rem-list');
+    list.append(...groups[key].map(reminderRow));
+    wrap.append(list);
+    container.append(wrap);
+  }
+}
+
+function reminderRow({ n, s }) {
+  const row = el('div', `rem-row ${s.kind}`);
+  const check = el('button', 'rem-check', s.kind === 'done' ? '✓' : '');
+  check.type = 'button';
+  check.title = s.kind === 'done' ? 'Mark as not done' : 'Mark as done';
+  check.addEventListener('click', (e) => { e.stopPropagation(); toggleDone(n); });
+
+  const info = el('div', 'rem-info');
+  info.append(
+    el('div', 'rem-title', n.title || plainPreview(n.body).split('\n')[0] || 'Untitled'),
+    el('div', 'rem-sub',
+      `${s.kind === 'overdue' ? 'Was due ' : ''}${formatWhen(s.at, !n.reminder.time)} · ${describeRepeat(n.reminder)}`),
+  );
+  row.append(check, info);
+  row.addEventListener('click', () => openEditor(n.id));
+  return row;
+}
+
+function toggleDone(n) {
+  const s = reminderStatus(n.reminder);
+  n.reminder.doneThrough = s.kind === 'done' ? null : s.at.toISOString();
+  touch(n);
+  save();
+  renderAll();
+}
+
+// ---------- editor ----------
+
+function openEditor(id, isNew = false) {
+  const n = data.notes[id];
+  if (!n || $('#editor').open) return;
+  editingId = id;
+  editingIsNew = isNew;
+  lastFingerprint = fingerprint(n);
+  $('#edTitle').value = n.title || '';
+  $('#edBody').innerHTML = sanitizeHtml(n.body);
+  $('#saved').textContent = '';
+  setReminderUI(n.reminder);
+  renderEditorMeta(n);
+  $('#editor').showModal();
+  (n.title ? $('#edBody') : $('#edTitle')).focus();
+}
+
+function createNote(asList = false) {
+  if (view === 'archive' || view === 'trash') view = 'notes';
+  selected.clear();
+  const n = newNote();
+  if (asList) n.body = `<div class="checkline"><span class="box"></span><span class="check-text">${ZWSP}</span></div>`;
+  data.notes[n.id] = n;
+  openEditor(n.id, true);
+}
+
+// Bottom-of-editor chip: "Remind me", or the reminder's time and repeat.
+function renderReminderChip(n) {
+  if (!n) return;
+  const r = n.reminder;
+  if (!r) { $('#rmChip .rm-chip-text').textContent = 'Remind me'; return; }
+  const repeat = r.repeat?.freq && r.repeat.freq !== 'none' ? ` · ${describeRepeat(r)}` : '';
+  $('#rmChip .rm-chip-text').textContent = `${formatWhen(startOf(r), !r.time)}${repeat}`;
+}
+
+let rmBefore = null; // reminder as it was when the picker opened, for Cancel
+
+function openReminderDialog() {
+  const n = cur();
+  if (!n) return;
+  rmBefore = n.reminder ? JSON.parse(JSON.stringify(n.reminder)) : null;
+  setReminderUI(rmBefore);
+  $('#rmDialog').showModal();
+}
+
+function renderEditorMeta(n) {
+  renderReminderChip(n);
+  const pin = $('#edPin');
+  pin.classList.toggle('on', !!n.pinned);
+  pin.title = n.pinned ? 'Unpin' : 'Pin';
+  $('#edArchive').textContent = n.archived ? 'Unarchive' : 'Archive';
+  $('#colors').replaceChildren(...COLORS.map((c) => {
+    const b = el('button', `swatch${(n.color || 'default') === c ? ' on' : ''}`);
+    b.type = 'button';
+    b.dataset.color = c;
+    b.title = c[0].toUpperCase() + c.slice(1);
+    b.addEventListener('click', () => {
+      n.color = c;
+      commitEditor();
+      renderEditorMeta(n);
+    });
+    return b;
+  }));
+}
+
+// Copy editor fields into the note. Saves only when something changed.
+function commitEditor() {
+  clearTimeout(commitTimer);
+  const n = cur();
+  if (!n) return;
+  n.title = $('#edTitle').value;
+  n.body = sanitizeHtml($('#edBody').innerHTML);
+  n.reminder = readReminderUI(n.reminder);
+  if (fingerprint(n) !== lastFingerprint) {
+    lastFingerprint = fingerprint(n);
+    touch(n);
+    save();
+  }
+  $('#saved').textContent = `Saved ${now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function commitSoon() {
+  clearTimeout(commitTimer);
+  commitTimer = setTimeout(commitEditor, 400);
+}
+
+function onEditorClosed() {
+  clearTimeout(commitTimer);
+  const n = cur();
+  if (n) {
+    commitEditor();
+    // A brand-new note closed while still empty is discarded.
+    if (editingIsNew && isBlank(n)) {
+      purge(n);
+      save();
+    }
+  }
+  editingId = null;
+  editingIsNew = false;
+  renderAll();
+}
+
+// ---------- reminder controls inside the editor ----------
+
+function buildWeekdays() {
+  $('#rmWeekdays').replaceChildren(...WEEK_ORDER.map((wd) => {
+    const b = el('button', '', WEEKDAY_NAMES[wd][0]);
+    b.type = 'button';
+    b.dataset.wd = wd;
+    b.title = WEEKDAY_NAMES[wd];
+    b.addEventListener('click', () => {
+      if (selectedWeekdays.has(wd)) {
+        if (selectedWeekdays.size > 1) selectedWeekdays.delete(wd); // keep at least one day
+      } else {
+        selectedWeekdays.add(wd);
+      }
+      refreshWeekdayButtons();
+      syncReminderControls();
+      commitEditor();
+    });
+    return b;
+  }));
+}
+
+function buildMonths() {
+  $('#rmMonth').replaceChildren(...MONTH_NAMES.map((m, i) => new Option(m, String(i + 1))));
+}
+
+function refreshWeekdayButtons() {
+  for (const b of $('#rmWeekdays').children) {
+    b.classList.toggle('on', selectedWeekdays.has(Number(b.dataset.wd)));
+  }
+}
+
+function setReminderUI(r) {
+  const today = localDateString(now());
+  const base = startOf(r ?? { date: today, time: '09:00' });
+  const rep = r?.repeat || {};
+  $('#rmOn').checked = !!r;
+  $('#rmDate').value = r?.date || today;
+  $('#rmTime').value = r?.time || '09:00';
+  $('#rmAllDay').checked = !!r && !r.time;
+  $('#rmFreq').value = rep.freq || 'none';
+  $('#rmInterval').value = rep.interval || 1;
+  $('#rmMonthDayInput').value = rep.monthDay || base.getDate();
+  $('#rmMonth').value = rep.month || base.getMonth() + 1;
+  selectedWeekdays = new Set(rep.weekdays?.length ? rep.weekdays : [base.getDay()]);
+  refreshWeekdayButtons();
+  syncReminderControls();
+}
+
+// Read the reminder controls into a reminder object (or null if off).
+function readReminderUI(prev) {
+  if (!$('#rmOn').checked) return null;
+  const freq = $('#rmFreq').value;
+  const date = $('#rmDate').value || localDateString(now());
+  const time = $('#rmAllDay').checked ? null : ($('#rmTime').value || '09:00');
+  const start = startOf({ date, time });
+  const repeat = {
+    freq,
+    interval: clampInt($('#rmInterval').value, 1, 99, 1),
+    weekdays: [...selectedWeekdays].sort((a, b) => a - b),
+    monthDay: clampInt($('#rmMonthDayInput').value, 1, 31, start.getDate()),
+    month: clampInt($('#rmMonth').value, 1, 12, start.getMonth() + 1),
+  };
+  // Keep "done" state only while the schedule itself is unchanged.
+  const same = !!prev && prev.date === date && prev.time === time
+    && JSON.stringify(prev.repeat) === JSON.stringify(repeat);
+  return { date, time, repeat, doneThrough: same ? (prev.doneThrough ?? null) : null };
+}
+
+function syncReminderControls() {
+  const on = $('#rmOn').checked;
+  $('#rmFields').hidden = !on;
+  const freq = $('#rmFreq').value;
+  $('#rmRepeat').hidden = freq === 'none';
+  $('#rmUnit').textContent = { daily: 'day(s)', weekly: 'week(s)', monthly: 'month(s)', yearly: 'year(s)' }[freq] || '';
+  $('#rmWeekdays').hidden = freq !== 'weekly';
+  $('#rmMonthDay').hidden = freq !== 'monthly' && freq !== 'yearly';
+  $('#rmMonth').hidden = freq !== 'yearly';
+  $('#rmTime').disabled = $('#rmAllDay').checked;
+  const r = on ? readReminderUI(cur()?.reminder) : null;
+  $('#rmSummary').textContent = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
+}
+
+// ---------- notifications ----------
+
+function checkDueReminders() {
+  const t = now();
+  let changed = false;
+  for (const n of activeNotes()) {
+    if (!n.reminder || n.trashed) continue;
+    // Look back one minute so a tick that lands just after the due time still fires.
+    const due = nextFor(n.reminder, new Date(t.getTime() - 60000));
+    if (!due || due > t) continue;
+    const key = due.toISOString();
+    if (n.notifiedFor === key) continue;
+    n.notifiedFor = key;
+    changed = true;
+    alertUser(n);
+  }
+  if (changed) saveLocal(data);
+  if (view === 'notes' && filter === 'reminders' && !$('#editor').open) renderAll();
+}
+
+function alertUser(n) {
+  const title = n.title || 'Reminder';
+  const body = plainPreview(n.body).slice(0, 200);
+  showToast(title, body, () => { if (!$('#editor').open) openEditor(n.id); });
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { new Notification(title, { body, tag: n.id }); } catch { /* not supported here */ }
+  }
+}
+
+function showToast(title, body, onClick) {
+  const t = el('div', 'toast');
+  const head = el('strong');
+  head.innerHTML = `${icon('bell')}`;
+  head.append(` ${title}`);
+  t.append(head, el('span', '', body));
+  t.addEventListener('click', () => { t.remove(); onClick?.(); });
+  document.body.append(t);
+  setTimeout(() => t.remove(), 12000);
+}
+
+function refreshNotifyButton() {
+  const btn = $('#notifyBtn');
+  if (!('Notification' in window)) { btn.textContent = 'Not supported in this browser'; btn.disabled = true; return; }
+  btn.textContent = {
+    granted: 'Notifications are on',
+    denied: 'Blocked in browser settings',
+    default: 'Allow notifications',
+  }[Notification.permission];
+}
+
+// ---------- sync ----------
+
+function setStatus(text, isError = false) {
+  $('#syncStatus').textContent = text;
+  $('#syncStatus').classList.toggle('error', isError);
+  $('#syncInfo').textContent = text;
+}
+
+function initialStatus() {
+  if (!syncConfig.provider) return 'Sync is off';
+  return `Sync: ${PROVIDER_LABELS[syncConfig.provider]}. Enter your password in settings.`;
+}
+
+async function runSync(interactive) {
+  if (!syncConfig.provider) return setStatus('Sync is off. Choose a location in settings.');
+  if (!syncPassword) return setStatus('Enter your sync password in settings first.', true);
+  if (editingId) commitEditor();
+  setStatus('Syncing…');
+  try {
+    const merged = await syncNow({ data, password: syncPassword, config: syncConfig, interactive });
+    data = mergeData(data, merged); // keep edits made while the sync was running
+    saveLocal(data);
+    const time = now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    setStatus(`Synced at ${time} to ${PROVIDER_LABELS[syncConfig.provider]}`);
+    renderAll();
+  } catch (err) {
+    setStatus(err.message || 'Sync failed', true);
+  }
+}
+
+function scheduleAutoSync() {
+  if (!syncConfig.provider || !syncPassword) return;
+  clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => runSync(false), 10000);
+}
+
+function showProviderFields() {
+  $('#githubFields').hidden = $('#syncProvider').value !== 'github';
+}
+
+// ---------- app updates (Android only) ----------
+
+let pendingUpdate = null;
+
+function setUpdateStatus(text, isError = false) {
+  $('#updStatus').textContent = text;
+  $('#updStatus').style.color = isError ? 'var(--danger)' : '';
+}
+
+// quiet = startup check: only reports when a newer release exists.
+async function runUpdateCheck(quiet) {
+  if (!canUpdate()) return;
+  $('#updCheck').disabled = true;
+  setUpdateStatus('Checking…');
+  try {
+    const found = await checkForUpdate();
+    pendingUpdate = found;
+    if (!found) {
+      $('#updInstall').hidden = true;
+      $('#updNotes').textContent = '';
+      if (!quiet) setUpdateStatus(`You have the latest version (${await currentVersion()}).`);
+      else setUpdateStatus('');
+      return;
+    }
+    setUpdateStatus(`Version ${found.version} is available (you have ${found.current}).`);
+    $('#updNotes').textContent = found.notes;
+    $('#updInstall').hidden = false;
+    $('#updInstall').textContent = `Download and install ${found.version}`;
+    if (quiet) showToast('Update available', `Version ${found.version} is ready to install. Open settings to update.`,
+      () => openSettings());
+  } catch (err) {
+    if (!quiet) setUpdateStatus(err.message || 'Could not check for updates.', true);
+  } finally {
+    $('#updCheck').disabled = false;
+  }
+}
+
+async function runUpdateInstall() {
+  if (!pendingUpdate) return;
+  const btn = $('#updInstall');
+  btn.disabled = true;
+  setUpdateStatus('Downloading… 0%');
+  try {
+    await downloadUpdate(pendingUpdate.url, (p) => setUpdateStatus(`Downloading… ${p}%`));
+    setUpdateStatus('Downloaded. Confirm the install on the next screen.');
+    const res = await installUpdate();
+    if (res.needsPermission) {
+      setUpdateStatus('Allow installs from Reminders in the settings screen, then tap Download and install again.');
+    }
+  } catch (err) {
+    setUpdateStatus(err.message || 'Update failed.', true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function openSettings() {
+  const c = syncConfig;
+  $('#updateSection').hidden = !canUpdate();
+  $('#syncProvider').value = c.provider || '';
+  $('#ghOwner').value = c.github?.owner || '';
+  $('#ghRepo').value = c.github?.repo || '';
+  $('#ghBranch').value = c.github?.branch || 'main';
+  $('#ghPath').value = c.github?.path || 'reminders-sync.enc.json';
+  $('#ghToken').value = c.github?.token || '';
+  $('#syncPassword').value = syncPassword;
+  showProviderFields();
+  refreshNotifyButton();
+  $('#syncInfo').textContent = '';
+  $('#settings').showModal();
+}
+
+function readSettingsForm() {
+  syncConfig = {
+    provider: $('#syncProvider').value,
+    github: {
+      owner: $('#ghOwner').value.trim(),
+      repo: $('#ghRepo').value.trim(),
+      branch: $('#ghBranch').value.trim() || 'main',
+      path: $('#ghPath').value.trim() || 'reminders-sync.enc.json',
+      token: $('#ghToken').value.trim(),
+    },
+  };
+  saveSyncConfig(syncConfig);
+}
+
+async function emptyTrash() {
+  const list = activeNotes().filter((n) => n.trashed);
+  if (!list.length) return;
+  const ok = await askConfirm('Empty trash?',
+    `${list.length} note(s) will be permanently deleted. This also removes them from synced copies.`, 'Empty trash');
+  if (!ok) return;
+  list.forEach(purge);
+  save();
+  renderAll();
+}
+
+// ---------- drawer and theme ----------
+
+function openDrawer() {
+  $('#drawer').classList.add('open');
+  $('#scrim').hidden = false;
+}
+
+function closeDrawer() {
+  $('#drawer').classList.remove('open');
+  $('#scrim').hidden = true;
+}
+
+const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
+const effectiveDark = () => {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === 'dark' : systemDark();
+};
+
+function applyThemeIcon() {
+  $('#themeBtn').innerHTML = icon(effectiveDark() ? 'sun' : 'moon');
+  $('#themeBtn').title = effectiveDark() ? 'Switch to light mode' : 'Switch to dark mode';
+}
+
+function toggleTheme() {
+  const next = effectiveDark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('reminders.theme', next); } catch { /* ignore */ }
+  applyThemeIcon();
+}
+
+// ---------- native (Android via Capacitor) ----------
+
+const Cap = window.Capacitor;
+const isNative = () => !!Cap?.isNativePlatform?.();
+const LN = () => Cap?.Plugins?.LocalNotifications;
+const APP = () => Cap?.Plugins?.App;
+const OCCURRENCES_AHEAD = 10; // schedule this many upcoming occurrences per reminder
+
+// Stable positive 31-bit id, so each scheduled occurrence can be cancelled later.
+function notifId(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+  return (h & 0x7fffffff) || 1;
+}
+
+let nativeTimer = null;
+function scheduleNativeReminders() {
+  if (!isNative() || !LN()) return;
+  clearTimeout(nativeTimer);
+  nativeTimer = setTimeout(rescheduleNative, 1500);
+}
+
+// Replace all pending system notifications with the upcoming occurrences.
+async function rescheduleNative() {
+  const ln = LN();
+  const pending = await ln.getPending();
+  if (pending.notifications.length) {
+    await ln.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+  }
+  const list = [];
+  const t = now();
+  for (const n of activeNotes()) {
+    if (!n.reminder || n.trashed) continue;
+    let at = nextFor(n.reminder, t);
+    for (let i = 0; i < OCCURRENCES_AHEAD && at; i++) {
+      list.push({
+        id: notifId(`${n.id}|${at.toISOString()}`),
+        title: n.title || 'Reminder',
+        body: plainPreview(n.body).slice(0, 200) || 'Reminder',
+        schedule: { at },
+        extra: { noteId: n.id },
+      });
+      at = nextOccurrence(n.reminder, at);
+    }
+  }
+  if (list.length) await ln.schedule({ notifications: list });
+}
+
+async function initNative() {
+  // Apply widget taps first, then publish the snapshot so widgets match the app.
+  if (await applyWidgetToggles()) renderAll();
+  pushWidgetSnapshot(data);
+  APP()?.addListener('appStateChange', async ({ isActive }) => {
+    if (!isActive) return;
+    if (await applyWidgetToggles()) renderAll();
+    pushWidgetSnapshot(data);
+  });
+
+  // Google sign-in and the file picker do not work inside the Android WebView,
+  // so only GitHub is offered on Android.
+
+  LN()?.requestPermissions?.();
+  LN()?.addListener('localNotificationActionPerformed', (e) => {
+    const id = e.notification.extra?.noteId;
+    if (id && data.notes[id] && !data.notes[id].deletedAt) openEditor(id);
+  });
+  APP()?.addListener('backButton', () => {
+    if (selected.size) return clearSelection();
+    if ($('#drawer').classList.contains('open')) return closeDrawer();
+    const open = document.querySelector('dialog[open]');
+    if (open) open.close();
+    else APP().exitApp();
+  });
+  scheduleNativeReminders();
+  if (checkIsDue()) runUpdateCheck(true);
+}
+
+// ---------- wiring ----------
+
+function wire() {
+  document.querySelectorAll('.drawer-nav .nav-item').forEach((b) => {
+    b.addEventListener('click', () => {
+      const key = b.dataset.key;
+      view = key === 'reminders' ? 'notes' : key;
+      filter = key === 'reminders' ? 'reminders' : 'all';
+      selected.clear();
+      closeDrawer();
+      renderAll();
+    });
+  });
+  $('#menuBtn').addEventListener('click', openDrawer);
+  $('#scrim').addEventListener('click', closeDrawer);
+  $('#themeBtn').addEventListener('click', toggleTheme);
+  $('#search').addEventListener('input', (e) => { query = e.target.value; renderAll(); });
+  $('#emptyTrash').addEventListener('click', emptyTrash);
+
+  // New-note button opens a small menu: List (starts with a checkbox) or Text.
+  $('#newNoteBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#fabMenu').hidden = !$('#fabMenu').hidden; });
+  $('#fabList').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(true); });
+  $('#fabText').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(false); });
+  document.addEventListener('click', (e) => {
+    if (!$('#fabMenu').hidden && !e.target.closest('.fab-stack')) $('#fabMenu').hidden = true;
+  });
+
+  // Selection bar
+  $('#selClose').addEventListener('click', clearSelection);
+  $('#selPin').addEventListener('click', () => {
+    const pin = !selectedNotes().every((n) => n.pinned);
+    applyToSelected((n) => { n.pinned = pin; });
+  });
+  $('#selArchive').addEventListener('click', () => applyToSelected((n) => { n.archived = true; n.pinned = false; }));
+  $('#selTrash').addEventListener('click', () => applyToSelected((n) => { n.trashed = true; n.pinned = false; }));
+  document.addEventListener('pointerup', () => setTimeout(() => { pressFired = false; }, 300));
+
+  // Confirmation dialog
+  $('#confYes').addEventListener('click', () => $('#confirm').close('yes'));
+  $('#confNo').addEventListener('click', () => $('#confirm').close('no'));
+
+  // Editor
+  $('#editor').addEventListener('close', onEditorClosed);
+  $('#edClose').addEventListener('click', () => $('#editor').close());
+  $('#edDone').addEventListener('click', () => $('#editor').close());
+  $('#edPin').addEventListener('click', () => {
+    const n = cur(); if (!n) return;
+    n.pinned = !n.pinned; commitEditor(); renderEditorMeta(n);
+  });
+  $('#edArchive').addEventListener('click', () => {
+    const n = cur(); if (!n) return;
+    n.archived = !n.archived; n.pinned = false; commitEditor(); $('#editor').close();
+  });
+  $('#edTrash').addEventListener('click', async () => {
+    const n = cur(); if (!n) return;
+    const ok = await askConfirm('Delete note?', 'This note moves to the trash. You can restore it from there.', 'Delete');
+    if (!ok || !cur()) return;
+    n.trashed = true; n.pinned = false; commitEditor(); $('#editor').close();
+  });
+  $('#rmChip').addEventListener('click', openReminderDialog);
+  $('#rmSave').addEventListener('click', () => {
+    commitEditor(); renderReminderChip(cur()); $('#rmDialog').close();
+  });
+  $('#rmCancel').addEventListener('click', () => {
+    setReminderUI(rmBefore); commitEditor(); renderReminderChip(cur()); $('#rmDialog').close();
+  });
+  $('#edTitle').addEventListener('input', commitSoon);
+  $('#edTitle').addEventListener('change', commitEditor);
+  $('#edBody').addEventListener('input', commitSoon);
+  bindEditor($('#edBody'), commitSoon);
+
+  document.querySelectorAll('.tb[data-cmd]').forEach((b) => {
+    b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
+    b.addEventListener('click', () => {
+      $('#edBody').focus();
+      document.execCommand(b.dataset.cmd);
+      commitSoon();
+    });
+  });
+  $('#tbCheck').addEventListener('mousedown', (e) => e.preventDefault());
+  $('#tbCheck').addEventListener('click', () => {
+    insertCheckline($('#edBody'));
+    commitSoon();
+  });
+
+  ['#rmOn', '#rmDate', '#rmTime', '#rmAllDay', '#rmFreq', '#rmInterval', '#rmMonthDayInput', '#rmMonth']
+    .forEach((sel) => $(sel).addEventListener('change', () => { syncReminderControls(); commitEditor(); }));
+
+  // Settings
+  $('#settingsBtn').addEventListener('click', openSettings);
+  $('#setClose').addEventListener('click', () => $('#settings').close());
+  $('#syncProvider').addEventListener('change', showProviderFields);
+  $('#saveSettings').addEventListener('click', () => { readSettingsForm(); setStatus('Settings saved.'); });
+  $('#syncNow').addEventListener('click', () => {
+    readSettingsForm();
+    syncPassword = $('#syncPassword').value;
+    runSync(true);
+  });
+  $('#updCheck').addEventListener('click', () => runUpdateCheck(false));
+  $('#updInstall').addEventListener('click', runUpdateInstall);
+  $('#notifyBtn').addEventListener('click', async () => {
+    if ('Notification' in window) await Notification.requestPermission();
+    refreshNotifyButton();
+  });
+}
+
+function init() {
+  hydrateIcons();
+  buildWeekdays();
+  buildMonths();
+  wire();
+  applyThemeIcon();
+  renderAll();
+  setStatus(initialStatus());
+  checkDueReminders();
+  setInterval(checkDueReminders, 20000);
+  if (isNative()) initNative();
+}
+
+init();

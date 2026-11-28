@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Reminders</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%234f46e5'/%3E%3C/svg%3E">
+  <script>
+    // Apply the saved theme before first paint to avoid a flash.
+    (function () {
+      try {
+        var t = localStorage.getItem('reminders.theme');
+        if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+      } catch (e) { /* storage unavailable: follow the system theme */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Side drawer (overlay on phones, docked on wide screens) -->
+    <aside class="drawer" id="drawer" aria-label="Navigation">
+      <div class="drawer-head"><span class="logo"></span><span>Reminders</span></div>
+      <nav class="drawer-nav">
+        <button class="nav-item active" data-key="notes"><span class="ico" data-icon="lightbulb"></span>Notes</button>
+        <button class="nav-item" data-key="reminders"><span class="ico" data-icon="bell"></span>Reminders</button>
+        <button class="nav-item" data-key="archive"><span class="ico" data-icon="archive"></span>Archive</button>
+        <button class="nav-item" data-key="trash"><span class="ico" data-icon="trash"></span>Trash</button>
+      </nav>
+      <div class="drawer-foot">
+        <div class="sync-status" id="syncStatus">Sync is off</div>
+        <button class="nav-item" id="settingsBtn"><span class="ico" data-icon="settings"></span>Sync &amp; settings</button>
+      </div>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
+
+    <main class="main">
+      <header class="appbar" id="appBar">
+        <button class="icon-btn" id="menuBtn" aria-label="Open menu" data-icon="menu"></button>
+        <label class="search">
+          <span class="search-ico" data-icon="search"></span>
+          <input type="search" id="search" placeholder="Search your notes" aria-label="Search notes">
+        </label>
+        <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode" data-icon="moon"></button>
+      </header>
+
+      <!-- Shown instead of the app bar while notes are selected (long-press a card) -->
+      <header class="selbar" id="selBar" hidden>
+        <button class="icon-btn" id="selClose" aria-label="Cancel selection" title="Cancel" data-icon="x"></button>
+        <span class="sel-count" id="selCount"></span>
+        <button class="icon-btn" id="selPin" aria-label="Pin" title="Pin" data-icon="pin"></button>
+        <button class="icon-btn" id="selArchive" aria-label="Archive" title="Archive" data-icon="archive"></button>
+        <button class="icon-btn" id="selTrash" aria-label="Delete" title="Move to trash" data-icon="trash"></button>
+      </header>
+
+      <div class="content-head">
+        <h1 id="viewTitle">Notes</h1>
+        <button class="btn danger" id="emptyTrash" hidden>Empty trash</button>
+      </div>
+
+      <div id="sections"></div>
+      <p class="empty" id="empty" hidden></p>
+    </main>
+
+    <div class="fab-stack">
+      <div class="fab-menu" id="fabMenu" hidden>
+        <button type="button" class="fab-item" id="fabList"><span data-icon="check-square"></span>List</button>
+        <button type="button" class="fab-item" id="fabText"><span data-icon="pencil"></span>Text</button>
+      </div>
+      <button class="fab" id="newNoteBtn" aria-label="New note" title="New note" data-icon="plus"></button>
+    </div>
+  </div>
+
+  <!-- Note editor -->
+  <dialog id="editor">
+    <div class="ed">
+      <div class="ed-head">
+        <input id="edTitle" class="ed-title" placeholder="Title" maxlength="200">
+        <button class="icon-btn" id="edPin" title="Pin" data-icon="pin"></button>
+        <button class="icon-btn" id="edClose" title="Close" data-icon="x"></button>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="tb" data-cmd="bold" aria-label="Bold" title="Bold (Ctrl+B)" data-icon="bold"></button>
+        <button type="button" class="tb" data-cmd="italic" aria-label="Italic" title="Italic (Ctrl+I)" data-icon="italic"></button>
+        <button type="button" class="tb" data-cmd="underline" aria-label="Underline" title="Underline (Ctrl+U)" data-icon="underline"></button>
+        <span class="sep"></span>
+        <button type="button" class="tb" data-cmd="insertUnorderedList" aria-label="Bulleted list" title="Bulleted list" data-icon="list"></button>
+        <button type="button" class="tb" data-cmd="insertOrderedList" aria-label="Numbered list" title="Numbered list" data-icon="list-ordered"></button>
+        <button type="button" class="tb" id="tbCheck" aria-label="Checkbox" title="Checkbox" data-icon="check-square"></button>
+        <span class="sep"></span>
+        <button type="button" class="tb" data-cmd="removeFormat" aria-label="Clear formatting" title="Clear formatting" data-icon="eraser"></button>
+      </div>
+
+      <div id="edBody" class="ed-body" contenteditable="true" spellcheck="true" data-placeholder="Take a note…"></div>
+
+      <div class="ed-reminder">
+        <button type="button" class="rm-chip-btn" id="rmChip"><span data-icon="bell"></span><span class="rm-chip-text">Remind me</span></button>
+      </div>
+
+      <div class="ed-foot">
+        <div class="colors" id="colors"></div>
+        <span class="saved" id="saved"></span>
+        <button class="btn" id="edArchive">Archive</button>
+        <button class="btn danger" id="edTrash">Delete</button>
+        <button class="btn primary" id="edDone">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Reminder: date, time and repeat -->
+  <dialog id="rmDialog">
+    <div class="conf">
+      <h2>Pick a date &amp; time</h2>
+      <label class="switch"><input type="checkbox" id="rmOn"> Set a reminder</label>
+      <div class="rm-fields" id="rmFields" hidden>
+        <input type="date" id="rmDate" aria-label="Reminder date">
+        <input type="time" id="rmTime" aria-label="Reminder time">
+        <label class="inline"><input type="checkbox" id="rmAllDay"> All day</label>
+        <select id="rmFreq" aria-label="Repeat">
+          <option value="none">Does not repeat</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+          <option value="yearly">Yearly</option>
+        </select>
+        <div class="rm-row-inline" id="rmRepeat">
+          <span>Every</span>
+          <input type="number" id="rmInterval" min="1" max="99" value="1" aria-label="Interval">
+          <span id="rmUnit">day(s)</span>
+        </div>
+        <div class="weekdays" id="rmWeekdays" hidden></div>
+        <div class="rm-row-inline" id="rmMonthDay" hidden>
+          <span>On day</span>
+          <input type="number" id="rmMonthDayInput" min="1" max="31" value="1" aria-label="Day of month">
+          <select id="rmMonth" aria-label="Month" hidden></select>
+        </div>
+        <p class="rm-summary" id="rmSummary"></p>
+      </div>
+      <div class="ed-foot">
+        <button class="btn" id="rmCancel">Cancel</button>
+        <button class="btn primary" id="rmSave">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Confirmation (delete, empty trash) -->
+  <dialog id="confirm">
+    <div class="conf">
+      <h2 id="confTitle"></h2>
+      <p class="hint" id="confText"></p>
+      <div class="ed-foot">
+        <button class="btn" id="confNo">Cancel</button>
+        <button class="btn primary" id="confYes">Delete</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Sync and settings -->
+  <dialog id="settings">
+    <div class="set">
+      <div class="ed-head">
+        <h2>Sync &amp; settings</h2>
+        <button class="icon-btn" id="setClose" title="Close" data-icon="x"></button>
+      </div>
+
+      <section>
+        <h3>Where to save the encrypted copy</h3>
+        <select id="syncProvider">
+          <option value="">Off (this device only)</option>
+          <option value="github">GitHub repository (public or private)</option>
+        </select>
+
+        <div id="githubFields" hidden>
+          <label>Owner <input id="ghOwner" placeholder="your-username" autocomplete="off"></label>
+          <label>Repository <input id="ghRepo" placeholder="reminders-sync" autocomplete="off"></label>
+          <label>Branch <input id="ghBranch" value="main" autocomplete="off"></label>
+          <label>File path in repo <input id="ghPath" value="reminders-sync.enc.json" autocomplete="off"></label>
+          <label>Fine-grained access token (Contents: read and write)
+            <input id="ghToken" type="password" placeholder="github_pat_…" autocomplete="off">
+          </label>
+          <p class="hint">The token is saved in this browser's local storage. Only the encrypted file is pushed to GitHub.</p>
+        </div>
+
+      </section>
+
+      <section>
+        <h3>Sync password</h3>
+        <input type="password" id="syncPassword" autocomplete="new-password" placeholder="Used to encrypt your data">
+        <p class="hint">Everything is encrypted on this device before it is saved anywhere. The password is kept only until you reload the page and is never stored. If you lose it, the synced copy cannot be recovered.</p>
+      </section>
+
+      <section id="updateSection">
+        <h3>App updates</h3>
+        <p class="hint" id="updStatus">Not checked yet.</p>
+        <div class="upd-row">
+          <button class="btn" id="updCheck">Check for updates</button>
+          <button class="btn primary" id="updInstall" hidden>Download and install</button>
+        </div>
+        <p class="hint" id="updNotes"></p>
+      </section>
+
+      <section>
+        <h3>Notifications</h3>
+        <button class="btn" id="notifyBtn">Allow notifications</button>
+        <p class="hint">Reminders alert while this page is open.</p>
+      </section>
+
+      <div class="ed-foot">
+        <span id="syncInfo" class="hint"></span>
+        <button class="btn" id="saveSettings">Save</button>
+        <button class="btn primary" id="syncNow">Sync now</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

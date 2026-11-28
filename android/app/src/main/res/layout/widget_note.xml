@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp"
+    android:background="#2D2E30">
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text="Untitled"
+        android:textColor="#E8EAED"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <TextView android:id="@+id/row0" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row1" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row2" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row3" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row4" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row5" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row6" style="@style/WidgetRow" />
+    <TextView android:id="@+id/row7" style="@style/WidgetRow" />
+
+    <TextView
+        android:id="@+id/widget_more"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="#9AA0A6"
+        android:textSize="12sp" />
+</LinearLayout>

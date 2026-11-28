@@ -1,0 +1,13 @@
+{
+  "appId": "com.shehan.reminders",
+  "appName": "Reminders",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#4f46e5"
+    }
+  }
+}

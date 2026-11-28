@@ -1,0 +1,21 @@
+﻿{
+  "name": "reminders-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Android notes and reminders app with encrypted GitHub sync",
+  "scripts": {
+    "test": "node --test tests/recurrence.test.js tests/crypto-model.test.js tests/update.test.js",
+    "build:web": "node scripts/build-web.mjs",
+    "android": "npm run build:web && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/local-notifications": "^8.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3"
+  }
+}
