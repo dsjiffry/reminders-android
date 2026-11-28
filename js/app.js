@@ -618,8 +618,22 @@ function showToast(title, body, onClick) {
   setTimeout(() => t.remove(), 12000);
 }
 
-function refreshNotifyButton() {
+// On Android, reminders use the system notification permission, so show that.
+// In a browser, show the web Notification permission (reminders alert only while the page is open).
+async function refreshNotifyButton() {
   const btn = $('#notifyBtn');
+  const hint = $('#notifyHint');
+  if (isNative()) {
+    const perm = await LN()?.checkPermissions?.().catch(() => null);
+    const granted = perm?.display === 'granted';
+    btn.textContent = granted ? 'Notifications are on' : 'Allow notifications';
+    btn.disabled = granted;
+    hint.textContent = granted
+      ? 'Reminders alert you at the set time, even when the app is closed.'
+      : 'Notifications are off, so reminders will not alert you. If Allow does nothing, turn them on for Reminders in Android settings.';
+    return;
+  }
+  hint.textContent = 'Reminders alert while this page is open.';
   if (!('Notification' in window)) { btn.textContent = 'Not supported in this browser'; btn.disabled = true; return; }
   btn.textContent = {
     granted: 'Notifications are on',
@@ -1040,7 +1054,8 @@ function wire() {
   $('#updCheck').addEventListener('click', () => runUpdateCheck(false));
   $('#updInstall').addEventListener('click', runUpdateInstall);
   $('#notifyBtn').addEventListener('click', async () => {
-    if ('Notification' in window) await Notification.requestPermission();
+    if (isNative()) await LN()?.requestPermissions?.();
+    else if ('Notification' in window) await Notification.requestPermission();
     refreshNotifyButton();
   });
 }
