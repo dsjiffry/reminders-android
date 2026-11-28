@@ -382,6 +382,27 @@ function cardEl(n) {
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
     card.addEventListener(ev, () => clearTimeout(pressTimer));
   }
+  // Swipe sideways more than 80 px to archive (or unarchive in the Archive view).
+  // Only mostly-horizontal drags count, and pan-y keeps vertical scrolling working.
+  if (view !== 'trash') {
+    card.style.touchAction = 'pan-y';
+    let swipe = null;
+    card.addEventListener('pointerdown', (e) => { swipe = { x: e.clientX, y: e.clientY }; });
+    card.addEventListener('pointerup', (e) => {
+      if (!swipe) return;
+      const dx = e.clientX - swipe.x;
+      const dy = e.clientY - swipe.y;
+      swipe = null;
+      if (Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+      clearTimeout(pressTimer);
+      n.archived = !n.archived;
+      n.pinned = false;
+      touch(n);
+      save();
+      renderAll();
+    });
+    card.addEventListener('pointercancel', () => { swipe = null; });
+  }
   card.addEventListener('contextmenu', (e) => e.preventDefault());
   return card;
 }
@@ -1206,6 +1227,45 @@ function wire() {
     else if ('Notification' in window) await Notification.requestPermission();
     refreshNotifyButton();
   });
+  $('#testNotifyBtn').addEventListener('click', sendTestNotification);
+}
+
+// Shows one test notification about 5 seconds from now, on the same channel reminders use.
+// It is not saved in the notes and does not change any permission. It needs notifications to be allowed already.
+async function sendTestNotification() {
+  const hint = $('#testNotifyHint');
+  if (isNative()) {
+    const ln = LN();
+    if (!ln) { hint.textContent = 'Notifications are not available in this build.'; return; }
+    const perm = await ln.checkPermissions?.().catch(() => null);
+    if (perm?.display !== 'granted') {
+      hint.textContent = 'Allow notifications first, then try again.';
+      refreshNotifyButton();
+      return;
+    }
+    try {
+      await channelsReady;
+      await ln.schedule({ notifications: [{
+        id: notifId(`test|${Date.now()}`),
+        title: 'Reminders test',
+        body: 'Notifications are working.',
+        schedule: { at: new Date(Date.now() + 5000) },
+        channelId: 'reminders',
+      }] });
+      hint.textContent = 'Test sent. It should appear in about 5 seconds.';
+    } catch (err) {
+      console.warn('Test notification failed', err);
+      hint.textContent = 'Could not send the test notification.';
+    }
+    return;
+  }
+  if (!('Notification' in window)) { hint.textContent = 'Notifications are not supported in this browser.'; return; }
+  if (Notification.permission !== 'granted') {
+    hint.textContent = 'Allow notifications first, then try again.';
+    return;
+  }
+  setTimeout(() => new Notification('Reminders test', { body: 'Notifications are working.' }), 5000);
+  hint.textContent = 'Test sent. It should appear in about 5 seconds.';
 }
 
 // Google Takeout import: reads the chosen zip or JSON files on this phone only.
