@@ -226,7 +226,12 @@ function visibleNotes() {
   const q = query.trim().toLowerCase();
   return activeNotes().filter((n) => {
     if (q && !`${n.title} ${plainPreview(n.body)}`.toLowerCase().includes(q)) return false;
-    if (view === 'notes') return !n.archived && !n.trashed && (filter === 'all' || remindersOf(n).length > 0);
+    // Archived notes that have a reminder stay on the Reminders list, so their reminders are not lost.
+    if (view === 'notes') {
+      if (n.trashed) return false;
+      if (filter === 'reminders') return remindersOf(n).length > 0;
+      return !n.archived;
+    }
     if (view === 'archive') return n.archived && !n.trashed;
     return n.trashed;
   });
@@ -960,12 +965,12 @@ async function emptyTrash() {
 
 function openDrawer() {
   $('#drawer').classList.add('open');
-  $('#scrim').hidden = false;
+  $('#scrim').classList.add('show');
 }
 
 function closeDrawer() {
   $('#drawer').classList.remove('open');
-  $('#scrim').hidden = true;
+  $('#scrim').classList.remove('show');
 }
 
 const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;

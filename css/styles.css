@@ -248,10 +248,11 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   border-radius: 0 20px 20px 0;
   box-shadow: 0 8px 28px rgba(0, 0, 0, .25);
   transform: translateX(-105%);
-  transition: transform .22s ease;
+  /* Slide and shadow share one curve, so the drawer glides in and out together. */
+  transition: transform .28s cubic-bezier(.2, .8, .2, 1), box-shadow .28s cubic-bezier(.2, .8, .2, 1);
 }
 .drawer.open { transform: none; }
-/* No shadow while closed, so the blur does not leak onto the left edge. */
+/* No shadow while closed, so the blur does not leak onto the left edge. It fades with the slide. */
 .drawer:not(.open) { box-shadow: none; }
 .drawer-head {
   display: flex;
@@ -353,6 +354,13 @@ svg.i {
   z-index: 20;
   background: var(--scrim);
 }
+/* The drawer's backdrop fades in and out instead of popping. */
+#scrim {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .28s ease;
+}
+#scrim.show { opacity: 1; pointer-events: auto; }
 
 /* ---------- note cards (masonry on phones) ---------- */
 .grid {
