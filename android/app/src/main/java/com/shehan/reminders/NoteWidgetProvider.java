@@ -9,9 +9,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
-import android.text.Spannable;
-import android.text.SpannableString;
-import android.text.style.StrikethroughSpan;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
@@ -22,18 +19,12 @@ import org.json.JSONObject;
 
 import java.util.Iterator;
 
-// Home-screen note widget. Shows a note's title and first lines. Checklist
-// rows are tappable and toggle the checkbox; the change is queued for the app.
+// Home-screen note widget. Shows a note's title and a scrollable checklist.
+// Only the round open button opens the note. Checkbox taps toggle the item; the change is queued for the app.
 public class NoteWidgetProvider extends AppWidgetProvider {
     static final String ACTION_TOGGLE = "com.shehan.reminders.WIDGET_TOGGLE";
     static final String EXTRA_NOTE = "noteId";
     static final String EXTRA_IDX = "idx";
-
-    private static final int ROWS = 8;
-    private static final int[] ROW_IDS = {
-        R.id.row0, R.id.row1, R.id.row2, R.id.row3,
-        R.id.row4, R.id.row5, R.id.row6, R.id.row7,
-    };
 
     @Override
     public void onUpdate(Context context, AppWidgetManager mgr, int[] ids) {
@@ -103,8 +94,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         String noteId = WidgetStore.noteFor(c, widgetId);
         JSONObject note = noteId == null ? null : WidgetStore.findNote(c, noteId);
 
-        // Tapping the card or the round open button opens the app.
-        views.setOnClickPendingIntent(R.id.widget_root, openNoteIntent(c, widgetId, noteId));
+        // Only the round open button opens the note. The rest of the widget scrolls and toggles checkboxes.
         views.setOnClickPendingIntent(R.id.widget_open, openNoteIntent(c, widgetId, noteId));
         // Round the corners like the other Android 12+ widgets do.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -114,8 +104,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         if (note == null) {
             views.setTextViewText(R.id.widget_title, noteId == null ? "Tap to choose a note" : "Note not found");
             views.setInt(R.id.widget_root, "setBackgroundColor", bgColor("default"));
-            for (int id : ROW_IDS) views.setViewVisibility(id, View.GONE);
-            views.setViewVisibility(R.id.widget_more, View.GONE);
+            views.setViewVisibility(R.id.widget_list, View.GONE);
             mgr.updateAppWidget(widgetId, views);
             return;
         }
@@ -124,39 +113,14 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         views.setTextViewText(R.id.widget_title, title.isEmpty() ? "Untitled" : title);
         views.setInt(R.id.widget_root, "setBackgroundColor", bgColor(note.optString("color", "default")));
 
-        JSONArray items = note.optJSONArray("items");
-        int count = items == null ? 0 : items.length();
-        for (int r = 0; r < ROWS; r++) {
-            JSONObject item = (items != null && r < count) ? items.optJSONObject(r) : null;
-            if (item == null) {
-                views.setViewVisibility(ROW_IDS[r], View.GONE);
-                continue;
-            }
-            String text = item.optString("text", "");
-            views.setViewVisibility(ROW_IDS[r], View.VISIBLE);
-            if ("check".equals(item.optString("t"))) {
-                boolean checked = item.optBoolean("c", false);
-                String label = (checked ? "☑  " : "☐  ") + text;
-                SpannableString s = new SpannableString(label);
-                if (checked) s.setSpan(new StrikethroughSpan(), 3, label.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                views.setTextViewText(ROW_IDS[r], s);
-                // Each row needs its own request code so the intents do not clash.
-                views.setOnClickPendingIntent(ROW_IDS[r],
-                        toggleIntent(c, widgetId, r, noteId, item.optInt("i", -1)));
-            } else {
-                views.setTextViewText(ROW_IDS[r], text);
-                views.setOnClickPendingIntent(ROW_IDS[r], openNoteIntent(c, widgetId, noteId));
-            }
-        }
-
-        if (count > ROWS) {
-            views.setTextViewText(R.id.widget_more, "+" + (count - ROWS) + " more, tap to open");
-            views.setViewVisibility(R.id.widget_more, View.VISIBLE);
-            views.setOnClickPendingIntent(R.id.widget_more, openNoteIntent(c, widgetId, noteId));
-        } else {
-            views.setViewVisibility(R.id.widget_more, View.GONE);
-        }
-
+        // The list is filled by NoteWidgetService. Each widget gets its own intent so the data stays separate.
+        Intent serviceIntent = new Intent(c, NoteWidgetService.class)
+                .setData(Uri.parse("reminders://widget/" + widgetId))
+                .putExtra(NoteWidgetService.EXTRA_WIDGET_ID, widgetId);
+        views.setRemoteAdapter(R.id.widget_list, serviceIntent);
+        views.setPendingIntentTemplate(R.id.widget_list, toggleTemplate(c, widgetId));
+        views.setViewVisibility(R.id.widget_list, View.VISIBLE);
+        mgr.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list);
         mgr.updateAppWidget(widgetId, views);
     }
 
@@ -174,13 +138,13 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static PendingIntent toggleIntent(Context c, int widgetId, int row, String noteId, int checkIdx) {
-        Intent i = new Intent(c, NoteWidgetProvider.class)
-                .setAction(ACTION_TOGGLE)
-                .putExtra(EXTRA_NOTE, noteId)
-                .putExtra(EXTRA_IDX, checkIdx);
-        return PendingIntent.getBroadcast(c, widgetId * 100 + row, i,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    // Template for checkbox taps in the list. Each row adds its own note id and index as fill-in extras.
+    // On Android 12+ a fill-in template must be mutable.
+    private static PendingIntent toggleTemplate(Context c, int widgetId) {
+        Intent i = new Intent(c, NoteWidgetProvider.class).setAction(ACTION_TOGGLE);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags |= PendingIntent.FLAG_MUTABLE;
+        return PendingIntent.getBroadcast(c, widgetId * 100 + 97, i, flags);
     }
 
     // Opens the app on this note (reminders://note/<id>, handled in js/app.js). Without a note, just opens the app.

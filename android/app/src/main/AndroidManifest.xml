@@ -54,6 +54,12 @@
                 android:resource="@xml/note_widget_info" />
         </receiver>
 
+        <!-- Feeds the scrollable checklist in the widget -->
+        <service
+            android:name=".NoteWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
         <!-- Picks the note a newly added widget shows -->
         <activity
             android:name=".WidgetConfigActivity"
