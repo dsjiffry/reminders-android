@@ -140,6 +140,7 @@ export function mergeData(a, b) {
         id: copyId,
         title: x.title ? `${x.title} (conflict copy)` : 'Conflict copy',
         notifiedFor: null,            // alerts are per device
+        reminder: null,               // one reminder, on the original note only
         vv: { [deviceId()]: 1 },
         deletedAt: null,
       };

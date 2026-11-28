@@ -14,7 +14,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.UnrecoverableKeyException;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -93,9 +96,14 @@ public class SyncSecretPlugin extends Plugin {
                 new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
             byte[] plain = cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP));
             ret.put("password", new String(plain, StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            // Unreadable: forget the stale copy so the user is asked for the password again.
+        } catch (UnrecoverableKeyException | KeyStoreException | AEADBadTagException e) {
+            // The key is gone or does not match (for example after a restore): forget the
+            // stale copy so the user is asked for the password again.
             prefs().edit().clear().apply();
+        } catch (Exception e) {
+            // Anything else (Keystore busy, early boot) is not proof the password is lost. Keep it.
+            call.reject("Could not read the saved password: " + e.getMessage());
+            return;
         }
         call.resolve(ret);
     }

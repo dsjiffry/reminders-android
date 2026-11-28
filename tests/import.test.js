@@ -73,3 +73,22 @@ test('the zip reader reads stored and deflated entries it is asked for', async (
   const entries = await readZipEntries(zip.buffer, takeoutEntryWanted);
   assert.equal(entries['Takeout/Keep/a.json'], '{"title":"z"}');
 });
+
+test('a Keep note without a timestamp gets a content key, not "undefined"', () => {
+  const a = keepToNote({ title: 'One', textContent: 'x' });
+  const b = keepToNote({ title: 'Two', textContent: 'y' });
+  assert.notEqual(a.importKey, b.importKey);
+  assert.ok(!a.importKey.includes('undefined'));
+});
+
+test('an all-day task (UTC midnight) keeps its date and has no time', () => {
+  const n = taskToNote({ id: 'c', title: 'Pay', status: 'needsAction', scheduled_time: { 0: { start: '2026-01-02T00:00:00.000Z' } } });
+  assert.equal(n.reminder.date, '2026-01-02');
+  assert.equal(n.reminder.time, null);
+});
+
+test('a null JSON file and null task entries do not break the import', () => {
+  assert.deepEqual(notesFromJsonText('Takeout/Tasks/x.json', 'null').notes, []);
+  const r = notesFromJsonText('Takeout/Tasks/Tasks.json', JSON.stringify({ items: [null, { title: 'L', items: [null, { id: '2', title: 'ok', status: 'needsAction' }] }] }));
+  assert.equal(r.notes.length, 1);
+});

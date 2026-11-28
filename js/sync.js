@@ -113,7 +113,15 @@ const PROVIDERS = {
 // Compares two data objects regardless of key order.
 // (The encrypted text changes on every write, so the comparison is made on the plain data.)
 export function sameData(a, b) {
-  return stableJson(a) === stableJson(b);
+  return stableJson(forSync(a)) === stableJson(forSync(b));
+}
+
+// Only shared fields go to the repo. notifiedFor records which reminder THIS phone
+// already alerted, so it stays on the device.
+export function forSync(data) {
+  const notes = {};
+  for (const [id, n] of Object.entries(data.notes || {})) notes[id] = { ...n, notifiedFor: null };
+  return { ...data, notes };
 }
 
 function stableJson(value) {
@@ -137,7 +145,7 @@ export async function syncNow({ data, password, config }) {
     const merged = remote ? mergeData(data, remote) : data;
     // Nothing new on either side: skip the write so the repo gets no commit.
     if (remote && sameData(merged, remote)) return merged;
-    const encrypted = await encryptJson(merged, password);
+    const encrypted = await encryptJson(forSync(merged), password);
     try {
       await provider.push(config, encrypted, meta);
       return merged;

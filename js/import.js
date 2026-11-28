@@ -16,6 +16,10 @@ const COLOR_MAP = {
 const esc = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const multiline = (s) => esc(s).replace(/\r?\n/g, '<br>');
+const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + '-' + s.length; };
+const keepKey = (k) => (typeof k.createdTimestampUsec === 'number'
+  ? `keep:${k.createdTimestampUsec}`
+  : `keep:h:${hash(JSON.stringify([k.title, k.textContent, k.listContent]))}`);
 const isoFromUsec = (usec) => (typeof usec === 'number' && usec > 0 ? new Date(usec / 1000).toISOString() : null);
 
 // ---------- zip reading (no library: zip central directory + DecompressionStream) ----------
@@ -51,7 +55,11 @@ export async function readZipEntries(buffer, wanted) {
     p += 46 + nameLen + extraLen + commentLen;
     if (!wanted(name)) continue;
     const start = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
-    out[name] = await inflateEntry(bytes.subarray(start, start + compSize), method);
+    try {
+      out[name] = await inflateEntry(bytes.subarray(start, start + compSize), method);
+    } catch {
+      // Skip an entry we cannot read (unsupported compression, damaged data).
+    }
   }
   return out;
 }
@@ -65,7 +73,7 @@ export function keepToNote(k) {
   if (!hasText) return null;
 
   let body = isList
-    ? k.listContent.map((li) => `<div class="checkline${li.isChecked ? ' checked' : ''}"><span class="box"></span><span class="check-text">${esc(li.text)}</span></div>`).join('')
+    ? k.listContent.map((li) => `<div class="checkline${li.isChecked ? ' checked' : ''}"><span class="box"></span><span class="check-text">${esc(li.text) || '​'}</span></div>`).join('')
     : multiline(k.textContent);
   for (const a of k.annotations || []) {
     if (a.url) body += `<div>${esc(a.title || a.url)}: ${esc(a.url)}</div>`;
@@ -82,7 +90,7 @@ export function keepToNote(k) {
     trashed: !!k.isTrashed,
     createdAt: created,
     updatedAt: edited,
-    importKey: `keep:${k.createdTimestampUsec}`,
+    importKey: keepKey(k),
   });
   bumpVV(note);
   return note;
@@ -98,11 +106,14 @@ export function taskToNote(task) {
   let reminder = null;
   if (!completed && start) {
     const d = new Date(start);
-    const allDay = d.getHours() === 0 && d.getMinutes() === 0;
+    const allDayUtc = /T00:00:00(\.0+)?Z$/.test(start); // Google's all-day tasks are stored as UTC midnight
+    const date = allDayUtc ? start.slice(0, 10) : localDateString(d);
+    const time = allDayUtc ? null : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const [y, m, day] = date.split('-').map(Number);
     reminder = {
-      date: localDateString(d),
-      time: allDay ? null : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
-      repeat: { freq: 'none', interval: 1, weekdays: [1], monthDay: d.getDate(), month: d.getMonth() + 1 },
+      date,
+      time,
+      repeat: { freq: 'none', interval: 1, weekdays: [1], monthDay: day, month: m },
       doneThrough: null,
     };
   }
@@ -124,8 +135,8 @@ export function taskToNote(task) {
 export function tasksToNotes(json) {
   const notes = [];
   for (const list of json.items || []) {
-    for (const task of list.items || []) {
-      if (task.title) notes.push(taskToNote(task));
+    for (const task of list?.items || []) {
+      if (task && task.title) notes.push(taskToNote(task));
     }
   }
   return notes;
@@ -136,7 +147,8 @@ export function tasksToNotes(json) {
 export function notesFromJsonText(name, text) {
   let json;
   try { json = JSON.parse(text); } catch { return { kind: 'skip', notes: [] }; }
-  const isTasks = Array.isArray(json.items) && json.items.some((l) => Array.isArray(l.items));
+  if (!json || typeof json !== 'object') return { kind: 'skip', notes: [] };
+  const isTasks = Array.isArray(json.items) && json.items.some((l) => Array.isArray(l?.items));
   if (isTasks || /\/Tasks\//.test(name)) return { kind: 'tasks', notes: tasksToNotes(json) };
   if (json && typeof json === 'object' && ('textContent' in json || 'listContent' in json || 'createdTimestampUsec' in json || 'title' in json)) {
     const note = keepToNote(json);
@@ -150,7 +162,8 @@ export function notesFromFiles(files) {
   const counts = { keep: 0, tasks: 0, skipped: 0 };
   const notes = [];
   for (const f of files) {
-    const r = notesFromJsonText(f.name, f.text);
+    let r;
+    try { r = notesFromJsonText(f.name, f.text); } catch { r = { kind: 'skip', notes: [] }; }
     counts[r.kind === 'skip' ? 'skipped' : r.kind] += r.kind === 'skip' ? 1 : r.notes.length;
     notes.push(...r.notes);
   }

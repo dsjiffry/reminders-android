@@ -487,9 +487,8 @@ function onEditorClosed() {
   if (n) {
     commitEditor();
     // A brand-new note closed while still empty is discarded.
-    // Never synced, so it needs no tombstone: just drop it.
     if (editingIsNew && isBlank(n)) {
-      delete data.notes[n.id];
+      purge(n); // tombstone, so a copy already sent to the repo is removed on every device
       save();
     }
   }
@@ -677,8 +676,11 @@ async function runSync(interactive) {
   if (editingId) commitEditor();
   setStatus('Syncing…');
   try {
+    // The note open in the editor keeps what the editor shows; its changes are saved when it closes.
+    const openNote = editingId ? data.notes[editingId] : null;
     const merged = await syncNow({ data, password: syncPassword, config: syncConfig, interactive });
     data = mergeData(data, merged); // keep edits made while the sync was running
+    if (openNote && editingId) data.notes[editingId] = openNote;
     // Store, then reschedule Android alarms and refresh widgets. Not save(): that would queue another sync.
     saveLocal(data);
     scheduleNativeReminders();
@@ -1120,7 +1122,7 @@ function wire() {
   });
 }
 
-async // Google Takeout import: reads the chosen zip or JSON files on this phone only.
+// Google Takeout import: reads the chosen zip or JSON files on this phone only.
 async function runImport(e) {
   const picked = [...(e.target.files || [])];
   e.target.value = ''; // allow choosing the same file again
@@ -1153,14 +1155,14 @@ async function runImport(e) {
   }
 }
 
-function init() {
+async function init() {
   hydrateIcons();
   buildWeekdays();
   buildMonths();
   // After a backup restore, bring back the sync settings saved in app data.
   if (await restoreSyncConfigIfMissing()) syncConfig = loadSyncConfig();
-  saveSyncConfig(syncConfig);
-  syncPassword = await loadSyncPassword(); // from the Keystore, so syncing works without retyping // copy existing settings to app data (covers installs from before this change)
+  saveSyncConfig(syncConfig); // copy existing settings to app data (covers installs from before this change)
+  syncPassword = await loadSyncPassword(); // from the Keystore, so syncing works without retyping
   wire();
   applyThemeIcon();
   renderAll();

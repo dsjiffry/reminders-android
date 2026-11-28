@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeData, emptyData, compareVV, bumpVV } from '../js/model.js';
+import { sameData } from '../js/sync.js';
 
 const note = (id, over = {}) => ({
   id, title: 'T', body: '<p>b</p>', color: 'default', pinned: false, archived: false,
@@ -61,4 +62,12 @@ test('bumpVV counts this device edits', () => {
   const n = note('n1', { vv: undefined });
   bumpVV(n); bumpVV(n);
   assert.equal(Object.values(n.vv).reduce((s, v) => s + v, 0), 2);
+});
+
+test('sameData ignores the per-device notifiedFor flag', () => {
+  const a = emptyData();
+  a.notes.n1 = { id: 'n1', title: 'Milk', vv: { A: 1 }, notifiedFor: '2026-11-28T10:00:00Z' };
+  const b = JSON.parse(JSON.stringify(a));
+  b.notes.n1.notifiedFor = null;
+  assert.equal(sameData(a, b), true);
 });
