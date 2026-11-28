@@ -673,7 +673,9 @@ async function runUpdateCheck(quiet) {
     if (quiet) showToast('Update available', `Version ${found.version} is ready to install. Open settings to update.`,
       () => openSettings());
   } catch (err) {
-    if (!quiet) setUpdateStatus(err.message || 'Could not check for updates.', true);
+    // A failed startup check stays silent; a manual check says why it failed.
+    if (quiet) setUpdateStatus('');
+    else setUpdateStatus(err.message || 'Could not check for updates.', true);
   } finally {
     $('#updCheck').disabled = false;
   }

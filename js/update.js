@@ -34,12 +34,12 @@ export async function currentVersion() {
 // Ask GitHub for the newest release. Resolves to { version, url, notes } if one is newer, else null.
 export async function checkForUpdate() {
   const current = await currentVersion();
-  const res = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json' },
+  const { status, body } = await plugin().fetchJson({
+    url: `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`,
   });
-  if (res.status === 404) return null; // no releases published yet
-  if (!res.ok) throw new Error(`GitHub answered ${res.status}. Try again later.`);
-  const rel = await res.json();
+  if (status === 404) return null; // no releases published yet
+  if (status !== 200) throw new Error(`GitHub answered ${status}. Try again later.`);
+  const rel = JSON.parse(body);
   localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
 
   const apk = (rel.assets || []).find((a) => a.name.toLowerCase().endsWith('.apk'));

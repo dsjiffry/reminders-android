@@ -45,6 +45,46 @@ public class UpdatePlugin extends Plugin {
         }
     }
 
+    // GET a GitHub API URL from native code (the WebView's cross-origin rules do not apply).
+    // Resolves { status, body } for any HTTP answer; rejects only when the network fails.
+    @PluginMethod
+    public void fetchJson(PluginCall call) {
+        String url = call.getString("url");
+        if (url == null || !url.startsWith("https://api.github.com/")) {
+            call.reject("Only GitHub API links are allowed");
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", "reminders-android-updater");
+                int code = conn.getResponseCode();
+                InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                if (in != null) {
+                    try (java.io.BufferedReader r = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("status", code);
+                ret.put("body", sb.toString());
+                main.post(() -> call.resolve(ret));
+            } catch (Exception e) {
+                String msg = "Network error: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                main.post(() -> call.reject(msg));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
     // Download the APK in the background. Sends "downloadProgress" events (percent, 0-100).
     @PluginMethod
     public void download(PluginCall call) {
