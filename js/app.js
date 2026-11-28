@@ -364,6 +364,7 @@ function cardEl(n) {
   // Selection works in every view. Only the normal views open the editor on a tap.
   const open = () => { if (view !== 'trash') openEditor(n.id); };
   card.addEventListener('click', () => {
+    if (card.dataset.dragged) { delete card.dataset.dragged; return; } // a swipe is not a tap
     if (pressFired) { pressFired = false; return; }
     if (selected.size) toggleSelect(n.id);
     else open();
@@ -392,21 +393,45 @@ function cardEl(n) {
   if (view !== 'trash') {
     card.style.touchAction = 'pan-y';
     let swipe = null;
-    card.addEventListener('pointerdown', (e) => { swipe = { x: e.clientX, y: e.clientY }; });
+    // The card follows the finger while dragging, then slides out before the note moves.
+    const slideTo = (px) => {
+      card.style.transition = px === 0 ? 'transform 180ms ease' : 'none';
+      card.style.transform = px === 0 ? '' : `translateX(${px}px)`;
+    };
+    card.addEventListener('pointerdown', (e) => {
+      delete card.dataset.dragged; // clear a flag left by a swipe that had no click after it
+      swipe = { x: e.clientX, y: e.clientY, dragging: false };
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (!swipe) return;
+      const dx = e.clientX - swipe.x;
+      const dy = e.clientY - swipe.y;
+      if (!swipe.dragging && Math.abs(dx) > 10 && Math.abs(dx) > 2 * Math.abs(dy)) swipe.dragging = true;
+      if (swipe.dragging) slideTo(dx);
+    });
     card.addEventListener('pointerup', (e) => {
       if (!swipe) return;
       const dx = e.clientX - swipe.x;
       const dy = e.clientY - swipe.y;
+      const wasDragging = swipe.dragging;
       swipe = null;
-      if (Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+      if (!wasDragging) return;
+      card.dataset.dragged = '1'; // the click that follows this pointerup must not open the note
+      if (Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) { slideTo(0); return; }
       clearTimeout(pressTimer);
-      n.archived = !n.archived;
-      n.pinned = false;
-      touch(n);
-      save();
-      renderAll();
+      const dir = Math.sign(dx);
+      card.style.transition = 'transform 200ms ease, opacity 200ms ease';
+      card.style.transform = `translateX(${dir * card.offsetWidth}px)`;
+      card.style.opacity = '0';
+      setTimeout(() => {
+        n.archived = !n.archived;
+        n.pinned = false;
+        touch(n);
+        save();
+        renderAll();
+      }, 200);
     });
-    card.addEventListener('pointercancel', () => { swipe = null; });
+    card.addEventListener('pointercancel', () => { swipe = null; slideTo(0); });
   }
   card.addEventListener('contextmenu', (e) => e.preventDefault());
   return card;
