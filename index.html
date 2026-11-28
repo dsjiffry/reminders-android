@@ -201,6 +201,14 @@
       </section>
 
       <section>
+        <h3>Import from Google</h3>
+        <p class="hint">Choose your Google Takeout .zip, or its Keep and Tasks JSON files. Imported notes are saved on this phone and sync like any other note. Importing the same export again adds nothing new.</p>
+        <button class="btn" id="importBtn">Choose Takeout file</button>
+        <input type="file" id="importFile" accept=".zip,.json,application/zip,application/json" multiple hidden>
+        <p class="hint" id="importStatus"></p>
+      </section>
+
+      <section>
         <h3>Notifications</h3>
         <button class="btn" id="notifyBtn">Allow notifications</button>
         <p class="hint" id="notifyHint">Reminders alert while this page is open.</p>

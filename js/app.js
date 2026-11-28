@@ -12,6 +12,7 @@ import {
   syncNow, loadSyncConfig, saveSyncConfig, restoreSyncConfigIfMissing, PROVIDER_LABELS,
   storeSyncPassword, loadSyncPassword,
 } from './sync.js';
+import { readZipEntries, takeoutEntryWanted, notesFromFiles, addImported } from './import.js';
 
 const $ = (sel) => document.querySelector(sel);
 const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
@@ -1110,6 +1111,8 @@ function wire() {
   });
   $('#updCheck').addEventListener('click', () => runUpdateCheck(false));
   $('#updInstall').addEventListener('click', runUpdateInstall);
+  $('#importBtn').addEventListener('click', () => $('#importFile').click());
+  $('#importFile').addEventListener('change', runImport);
   $('#notifyBtn').addEventListener('click', async () => {
     if (isNative()) await LN()?.requestPermissions?.();
     else if ('Notification' in window) await Notification.requestPermission();
@@ -1117,7 +1120,40 @@ function wire() {
   });
 }
 
-async function init() {
+async // Google Takeout import: reads the chosen zip or JSON files on this phone only.
+async function runImport(e) {
+  const picked = [...(e.target.files || [])];
+  e.target.value = ''; // allow choosing the same file again
+  if (!picked.length) return;
+  const status = $('#importStatus');
+  status.textContent = 'Reading the file…';
+  try {
+    const files = [];
+    for (const f of picked) {
+      if (f.name.toLowerCase().endsWith('.zip')) {
+        const entries = await readZipEntries(await f.arrayBuffer(), takeoutEntryWanted);
+        files.push(...Object.entries(entries).map(([name, text]) => ({ name, text })));
+      } else {
+        files.push({ name: f.name, text: await f.text() });
+      }
+    }
+    const { notes, counts } = notesFromFiles(files);
+    if (!notes.length) {
+      status.textContent = 'Nothing to import. Choose the Takeout .zip or its Keep and Tasks JSON files.';
+      return;
+    }
+    const { added, skipped } = addImported(data, notes);
+    if (added) {
+      save(); // stored and synced like any other change
+      renderAll();
+    }
+    status.textContent = `Added ${added} notes (${counts.keep} from Keep, ${counts.tasks} tasks). ${skipped} were already imported, so skipped.`;
+  } catch (err) {
+    status.textContent = err.message || 'The import failed.';
+  }
+}
+
+function init() {
   hydrateIcons();
   buildWeekdays();
   buildMonths();
