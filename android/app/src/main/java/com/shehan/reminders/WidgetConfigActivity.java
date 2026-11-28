@@ -7,6 +7,10 @@ import android.os.Bundle;
 import android.widget.ArrayAdapter;
 import android.widget.ListView;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -53,5 +57,12 @@ public class WidgetConfigActivity extends Activity {
             finish();
         });
         setContentView(list);
+        // Android 15 draws edge to edge: keep the first and last notes clear of the status and navigation bars.
+        list.setClipToPadding(false);
+        ViewCompat.setOnApplyWindowInsetsListener(list, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(0, bars.top, 0, bars.bottom);
+            return insets;
+        });
     }
 }
