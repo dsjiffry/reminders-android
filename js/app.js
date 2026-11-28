@@ -1148,21 +1148,66 @@ function wire() {
   $('#menuBtn').addEventListener('click', openDrawer);
   // Swipe right from the left edge opens the menu. The start must be within 40px of the edge.
   // Android's own back gesture uses the very edge (about the first 20dp), so the zone starts just inside it.
-  let edgeStart = null;
+  // The drawer follows the finger: swipe in from the edge to open it, or drag it left to close it.
+  // On release it settles open or closed, by how far it was dragged or how fast the finger was moving.
+  const drawerEl = $('#drawer');
+  const scrimEl = $('#scrim');
+  const TRAVEL = 305; // how far the drawer slides: its closed position is translateX(-105%) of 290px
+  let drag = null; // { mode, x0, y0, base, offset, started, lastX, lastT, v }
+  const docked = () => getComputedStyle(scrimEl).display === 'none'; // wide screens dock the drawer, nothing to drag
+  const busy = () => !!document.querySelector('dialog[open]');
+  const applyOffset = (offset) => {
+    drawerEl.style.transform = `translateX(${offset}px)`;
+    scrimEl.style.opacity = String((offset + TRAVEL) / TRAVEL);
+  };
+  const settle = (open) => {
+    drag = null;
+    drawerEl.style.transition = '';
+    scrimEl.style.transition = '';
+    drawerEl.style.transform = '';
+    scrimEl.style.opacity = '';
+    drawerEl.classList.toggle('open', open);
+    scrimEl.classList.toggle('show', open);
+  };
   document.addEventListener('touchstart', (e) => {
+    drag = null;
+    if (docked() || busy()) return;
     const t = e.touches[0];
-    const busy = $('#drawer').classList.contains('open') || document.querySelector('dialog[open]');
-    edgeStart = !busy && t.clientX <= 40 ? { x: t.clientX, y: t.clientY } : null;
-  }, { passive: true });
-  document.addEventListener('touchmove', (e) => {
-    if (!edgeStart) return;
-    const t = e.touches[0];
-    if (t.clientX - edgeStart.x > 60 && Math.abs(t.clientY - edgeStart.y) < 40) {
-      edgeStart = null;
-      openDrawer();
+    const isOpen = drawerEl.classList.contains('open');
+    if (!isOpen && t.clientX <= 40) {
+      drag = { mode: 'open', x0: t.clientX, y0: t.clientY, base: -TRAVEL, started: false, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
+    } else if (isOpen) {
+      drag = { mode: 'close', x0: t.clientX, y0: t.clientY, base: 0, started: false, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
     }
   }, { passive: true });
-  document.addEventListener('touchend', () => { edgeStart = null; }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!drag) return;
+    const t = e.touches[0];
+    const dx = t.clientX - drag.x0;
+    const dy = t.clientY - drag.y0;
+    if (!drag.started) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) { drag = null; return; } // a vertical scroll, not a drawer drag
+      drag.started = true;
+      drawerEl.style.transition = 'none';
+      scrimEl.style.transition = 'none';
+    }
+    e.preventDefault(); // keep the page from scrolling while the drawer moves
+    const dt = Math.max(1, e.timeStamp - drag.lastT);
+    drag.v = (t.clientX - drag.lastX) / dt; // px per ms, recent
+    drag.lastX = t.clientX;
+    drag.lastT = e.timeStamp;
+    drag.offset = Math.min(0, Math.max(-TRAVEL, drag.base + dx));
+    applyOffset(drag.offset);
+  }, { passive: false });
+  const endDrag = () => {
+    if (!drag || !drag.started) { drag = null; return; }
+    const progress = (drag.offset + TRAVEL) / TRAVEL;
+    const open = drag.v > 0.4 ? true : drag.v < -0.4 ? false : progress > 0.5;
+    settle(open);
+  };
+  document.addEventListener('touchend', endDrag, { passive: true });
+  document.addEventListener('touchcancel', endDrag, { passive: true });
   $('#scrim').addEventListener('click', closeDrawer);
   $('#themeBtn').addEventListener('click', toggleTheme);
   // Save an open note when the page is hidden or closed, not only when the editor closes.
