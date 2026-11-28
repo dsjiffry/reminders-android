@@ -949,6 +949,9 @@ async function initNative() {
     if (!isActive) { if (editingId) commitEditor(); return; } // save before Android may kill the app
     if (await applyWidgetToggles()) renderAll();
     pushWidgetSnapshot(data);
+    // Coming back to the app: pull changes other devices saved to the repo.
+    syncPending = true;
+    flushAutoSync();
   });
 
   // Google sign-in and the file picker do not work inside the Android WebView,
@@ -1128,6 +1131,9 @@ async function init() {
   checkDueReminders();
   setInterval(checkDueReminders, 20000);
   if (isNative()) initNative();
+  // Opening the app pulls changes that other devices saved to the repo.
+  syncPending = true;
+  flushAutoSync();
 }
 
 init();
