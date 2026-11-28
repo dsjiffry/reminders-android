@@ -85,6 +85,19 @@ function currentCheckline(editor) {
   return line && editor.contains(line) ? line : null;
 }
 
+// Checked lines sink to the bottom of the checklist; unchecked lines rise above them.
+// Within each group the existing order is kept.
+function moveChecklistLine(editor, line) {
+  const lines = [...editor.querySelectorAll('.checkline')];
+  if (line.classList.contains('checked')) {
+    const last = lines[lines.length - 1];
+    if (last && last !== line) last.after(line);
+  } else {
+    const firstChecked = lines.find((l) => l.classList.contains('checked'));
+    if (firstChecked && firstChecked !== line) firstChecked.before(line);
+  }
+}
+
 // Wire up checkbox behaviour: click the box to tick it, Enter starts a new
 // checklist line, and Enter on an empty line leaves the checklist.
 export function bindEditor(editor, onChange) {
@@ -102,7 +115,9 @@ export function bindEditor(editor, onChange) {
   editor.addEventListener('click', (e) => {
     const box = e.target.closest?.('.box');
     if (box && editor.contains(box)) {
-      box.parentElement.classList.toggle('checked');
+      const line = box.parentElement;
+      line.classList.toggle('checked');
+      moveChecklistLine(editor, line);
       onChange();
     }
   });

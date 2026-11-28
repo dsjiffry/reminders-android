@@ -1174,7 +1174,7 @@ function wire() {
   fab.addEventListener('pointerdown', () => {
     fabHeld = false;
     clearTimeout(fabTimer);
-    fabTimer = setTimeout(() => { fabHeld = true; $('#fabMenu').hidden = false; }, 450);
+    fabTimer = setTimeout(() => { fabHeld = true; setFabMenu(true); }, 450);
   });
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
     fab.addEventListener(ev, () => clearTimeout(fabTimer));
@@ -1184,11 +1184,22 @@ function wire() {
     if (fabHeld) { fabHeld = false; return; } // the long press already opened the menu
     createNote(false);
   });
-  $('#fabList').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(true); });
-  $('#fabText').addEventListener('click', () => { $('#fabMenu').hidden = true; createNote(false); });
+  // The + menu sits over a dimmed backdrop. Tapping the backdrop or outside closes it.
+  const setFabMenu = (open) => {
+    $('#fabMenu').hidden = !open;
+    $('#fabScrim').hidden = !open;
+  };
+  $('#fabList').addEventListener('click', () => { setFabMenu(false); createNote(true); });
+  $('#fabText').addEventListener('click', () => { setFabMenu(false); createNote(false); });
+  $('#fabScrim').addEventListener('click', () => setFabMenu(false));
   document.addEventListener('click', (e) => {
-    if (!$('#fabMenu').hidden && !e.target.closest('.fab-stack')) $('#fabMenu').hidden = true;
+    if (!$('#fabMenu').hidden && !e.target.closest('.fab-stack')) setFabMenu(false);
   });
+
+  // Thin divider under the app bar once the page has scrolled.
+  window.addEventListener('scroll', () => {
+    $('#appBar').classList.toggle('scrolled', window.scrollY > 4);
+  }, { passive: true });
 
   // Selection bar
   $('#selClose').addEventListener('click', clearSelection);

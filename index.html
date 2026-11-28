@@ -20,7 +20,7 @@
   <div class="app">
     <!-- Side drawer (overlay on phones, docked on wide screens) -->
     <aside class="drawer" id="drawer" aria-label="Navigation">
-      <div class="drawer-head"><span class="logo"></span><span>Reminders</span></div>
+      <div class="drawer-head"><span class="logo" aria-hidden="true"><svg viewBox="0 0 26 26"><rect class="logo-bg" x="0" y="0" width="26" height="26" rx="8"/><path class="logo-tick" d="M7.5 13.5l3.6 3.6 7.4-7.6" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Reminders</span></div>
       <nav class="drawer-nav">
         <button class="nav-item active" data-key="notes"><span class="ico" data-icon="lightbulb"></span>Notes</button>
         <button class="nav-item" data-key="reminders"><span class="ico" data-icon="bell"></span>Reminders</button>
@@ -33,6 +33,7 @@
       </div>
     </aside>
     <div class="scrim" id="scrim" hidden></div>
+    <div class="scrim fab-scrim" id="fabScrim" hidden></div>
 
     <main class="main">
       <header class="appbar" id="appBar">

@@ -143,6 +143,7 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
 
 .btn {
   padding: 9px 16px;
+  min-height: 44px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -159,14 +160,14 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   border: 0;
   font-size: 18px;
   cursor: pointer;
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   color: var(--text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 40px;
+  flex: 0 0 48px;
 }
 .icon-btn:hover { background: var(--chip-bg); }
 .icon-btn.on { background: var(--accent-soft); }
@@ -260,11 +261,38 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   font-size: 20px;
   font-weight: 500;
 }
-.logo {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #8ab4f8, #f28b82);
+/* Logo: a rounded tile with a tick, in the accent colour. */
+.logo { width: 26px; height: 26px; display: inline-block; flex: 0 0 26px; }
+.logo svg { width: 26px; height: 26px; display: block; }
+.logo-bg { fill: var(--accent); }
+.logo-tick { stroke: var(--accent-text); }
+
+/* Dimmed backdrop behind the + menu. Sits just under the + button (z-index 15). */
+.fab-scrim { z-index: 14; background: var(--scrim); }
+
+/* Divider under the app bar once the list has scrolled. */
+.appbar { transition: box-shadow .15s ease; }
+.appbar.scrolled { box-shadow: 0 1px 0 var(--border); }
+
+/* Settings fills the whole phone screen, like the note editor. */
+@media (max-width: 599px) {
+  #settings {
+    inset: 0;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  #settings .set {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    padding-top: max(22px, env(safe-area-inset-top));
+  }
 }
 .drawer-nav { display: flex; flex-direction: column; gap: 2px; }
 .drawer-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--border); padding-top: 10px; }
@@ -274,6 +302,7 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   gap: 18px;
   width: 100%;
   padding: 12px 18px;
+  min-height: 48px;
   border: 0;
   border-radius: 999px;
   background: none;
@@ -306,7 +335,7 @@ svg.i {
 .search-ico svg.i { width: 20px; height: 20px; }
 .fab svg.i { width: 26px; height: 26px; stroke-width: 2.1; }
 .fab-item { display: inline-flex; align-items: center; gap: 10px; }
-.fab-item svg.i { width: 20px; height: 20px; }
+.fab-item svg.i { width: 20px; height: 20px; color: var(--accent); }
 .pin-ico { display: inline-flex; color: var(--muted); }
 .pin-ico svg.i { width: 15px; height: 15px; }
 /* Pin icon on coloured cards: full strength so it stays readable. */
@@ -345,17 +374,19 @@ svg.i {
 .card:hover { box-shadow: var(--shadow-hover); }
 .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card h3 {
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 17px;
+  font-weight: 600;
   color: var(--text);
   text-transform: none;
   letter-spacing: 0;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+  padding-right: 18px; /* keeps long titles clear of the pin icon */
   word-break: break-word;
 }
 .card .preview {
   color: var(--text);
   font-size: 14px;
+  line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
   display: -webkit-box;
@@ -402,13 +433,13 @@ svg.i {
 .ck-row.checked .ck-text { text-decoration: line-through; color: var(--muted); }
 .ck-more { font-size: 12px; color: var(--muted); }
 .card .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-.card .actions .btn { padding: 5px 12px; font-size: 13px; }
+.card .actions .btn { padding: 9px 14px; min-height: 40px; font-size: 14px; }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 13px;
   padding: 4px 10px 4px 6px;
   border-radius: 999px;
   background: var(--chip-bg);
@@ -440,14 +471,22 @@ svg.i {
 .chip.danger .rchk::after { border-color: var(--surface); }
 
 /* note colours */
-.card[data-color="red"]    { background: var(--c-red); border-color: transparent; }
-.card[data-color="orange"] { background: var(--c-orange); border-color: transparent; }
-.card[data-color="yellow"] { background: var(--c-yellow); border-color: transparent; }
-.card[data-color="green"]  { background: var(--c-green); border-color: transparent; }
-.card[data-color="teal"]   { background: var(--c-teal); border-color: transparent; }
-.card[data-color="blue"]   { background: var(--c-blue); border-color: transparent; }
-.card[data-color="purple"] { background: var(--c-purple); border-color: transparent; }
-.card[data-color="pink"]   { background: var(--c-pink); border-color: transparent; }
+.card[data-color="red"]    { background-color: var(--c-red); border-color: transparent; }
+.card[data-color="orange"] { background-color: var(--c-orange); border-color: transparent; }
+.card[data-color="yellow"] { background-color: var(--c-yellow); border-color: transparent; }
+.card[data-color="green"]  { background-color: var(--c-green); border-color: transparent; }
+.card[data-color="teal"]   { background-color: var(--c-teal); border-color: transparent; }
+.card[data-color="blue"]   { background-color: var(--c-blue); border-color: transparent; }
+.card[data-color="purple"] { background-color: var(--c-purple); border-color: transparent; }
+.card[data-color="pink"]   { background-color: var(--c-pink); border-color: transparent; }
+
+/* Muted text (hints, struck-through items, placeholders) needs more contrast on coloured notes.
+   Dark ink on light colours, light ink on dark colours. */
+.card[data-color], .ed[data-color] { --muted: #3c4043; }
+html[data-theme="dark"] .card[data-color], html[data-theme="dark"] .ed[data-color] { --muted: #d2d5d9; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]) .card[data-color], html:not([data-theme]) .ed[data-color] { --muted: #d2d5d9; }
+}
 
 /* ---------- reminder list ---------- */
 .rem-list { display: flex; flex-direction: column; gap: 8px; padding: 0; }
@@ -466,9 +505,9 @@ svg.i {
 .rem-row.overdue { border-color: var(--danger); }
 .rem-row.done { opacity: .6; }
 .rem-check {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
   border-radius: 50%;
   border: 2px solid var(--accent);
   background: none;
@@ -488,7 +527,7 @@ svg.i {
 .fab-stack {
   position: fixed;
   right: 16px;
-  bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
   z-index: 15;
   display: flex;
   flex-direction: column;
@@ -557,7 +596,7 @@ dialog[open] { animation: pop .14s ease-out; }
 .icon-btn#edPin { opacity: .45; }
 .icon-btn#edPin.on { opacity: 1; }
 
-.toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.toolbar { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; align-items: center; padding: 4px 12px; border-bottom: 1px solid var(--border); }
 .tb {
   background: none;
   border: 1px solid transparent;
@@ -569,7 +608,7 @@ dialog[open] { animation: pop .14s ease-out; }
   font-size: 13px;
 }
 .tb:hover { background: var(--chip-bg); }
-.tb { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 34px; padding: 0; }
+.tb { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; }
 .tb svg.i { width: 19px; height: 19px; stroke-width: 2; }
 .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 
@@ -592,10 +631,10 @@ dialog[open] { animation: pop .14s ease-out; }
 
 .checkline { display: flex; gap: 10px; align-items: flex-start; margin: 3px 0; }
 .checkline .box {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  margin-top: 4px;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  margin-top: 0;
   border: 2px solid var(--muted);
   border-radius: 4px;
   cursor: pointer;
@@ -605,10 +644,10 @@ dialog[open] { animation: pop .14s ease-out; }
 .checkline.checked .box::after {
   content: '';
   position: absolute;
-  left: 5px;
-  top: 0;
-  width: 5px;
-  height: 10px;
+  left: 7px;
+  top: 2px;
+  width: 6px;
+  height: 11px;
   border: solid var(--accent-text);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
@@ -619,14 +658,15 @@ dialog[open] { animation: pop .14s ease-out; }
 .ed-reminder { border-top: 1px solid var(--border); padding: 12px 20px; display: flex; flex-direction: column; gap: 10px; }
 .switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
 .rm-fields { display: flex; flex-direction: column; gap: 10px; }
-.rm-fields > input, .rm-fields > select, .rm-fields > .inline { align-self: flex-start; }
+.rm-fields > input, .rm-fields > select { align-self: stretch; width: 100%; min-height: 44px; }
+.rm-fields > .inline { align-self: flex-start; }
 .inline { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 14px; }
 .rm-row-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rm-row-inline input[type="number"] { width: 72px; }
 .weekdays { display: flex; gap: 6px; flex-wrap: wrap; }
 .weekdays button {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -649,43 +689,50 @@ dialog[open] { animation: pop .14s ease-out; }
 }
 .ed-foot .saved { margin-right: auto; color: var(--muted); font-size: 12px; }
 /* Nine colour swatches are too wide to share a row with the buttons, so they get their own row on top. */
-.ed-foot .colors { display: flex; gap: 6px; flex: 1 1 100%; order: -1; }
+.ed-foot .colors { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 0; flex: 1 1 100%; order: -1; }
+.ed-foot .btn:not(.primary) { background: var(--chip-bg); border-color: transparent; }
+.ed-foot .saved { font-size: 13px; }
+/* 44px tap target; the coloured dot itself stays 24px (padding + content-box clip). */
 .swatch {
-  width: 24px;
-  height: 24px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  border: 1px solid var(--border);
+  border: 0;
+  padding: 10px;
   cursor: pointer;
-  padding: 0;
-  background: var(--surface);
+  background-color: var(--surface);
+  background-clip: content-box;
 }
 .swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
-.swatch[data-color="default"] { background: var(--surface); }
-.swatch[data-color="red"]    { background: var(--c-red); }
-.swatch[data-color="orange"] { background: var(--c-orange); }
-.swatch[data-color="yellow"] { background: var(--c-yellow); }
-.swatch[data-color="green"]  { background: var(--c-green); }
-.swatch[data-color="teal"]   { background: var(--c-teal); }
-.swatch[data-color="blue"]   { background: var(--c-blue); }
-.swatch[data-color="purple"] { background: var(--c-purple); }
-.swatch[data-color="pink"]   { background: var(--c-pink); }
+.swatch[data-color="default"] { background-color: var(--surface); }
+.swatch[data-color="red"]    { background-color: var(--c-red); }
+.swatch[data-color="orange"] { background-color: var(--c-orange); }
+.swatch[data-color="yellow"] { background-color: var(--c-yellow); }
+.swatch[data-color="green"]  { background-color: var(--c-green); }
+.swatch[data-color="teal"]   { background-color: var(--c-teal); }
+.swatch[data-color="blue"]   { background-color: var(--c-blue); }
+.swatch[data-color="purple"] { background-color: var(--c-purple); }
+.swatch[data-color="pink"]   { background-color: var(--c-pink); }
 
 /* The editor takes the note's colour, same as its card. */
-.ed[data-color="red"]    { background: var(--c-red); }
-.ed[data-color="orange"] { background: var(--c-orange); }
-.ed[data-color="yellow"] { background: var(--c-yellow); }
-.ed[data-color="green"]  { background: var(--c-green); }
-.ed[data-color="teal"]   { background: var(--c-teal); }
-.ed[data-color="blue"]   { background: var(--c-blue); }
-.ed[data-color="purple"] { background: var(--c-purple); }
-.ed[data-color="pink"]   { background: var(--c-pink); }
+.ed[data-color="red"]    { background-color: var(--c-red); }
+.ed[data-color="orange"] { background-color: var(--c-orange); }
+.ed[data-color="yellow"] { background-color: var(--c-yellow); }
+.ed[data-color="green"]  { background-color: var(--c-green); }
+.ed[data-color="teal"]   { background-color: var(--c-teal); }
+.ed[data-color="blue"]   { background-color: var(--c-blue); }
+.ed[data-color="purple"] { background-color: var(--c-purple); }
+.ed[data-color="pink"]   { background-color: var(--c-pink); }
 
-.set { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; width: min(580px, 92vw); max-height: 88vh; overflow: auto; }
+.set { padding: 22px 24px; display: flex; flex-direction: column; gap: 22px; width: min(580px, 92vw); max-height: 88vh; overflow: auto; }
 .set section { display: flex; flex-direction: column; gap: 10px; }
+.set section + section { border-top: 1px solid var(--border); padding-top: 18px; }
+.set .hint { font-size: 13px; }
 .set .ed-head { padding: 0; margin-right: -9px; }
 .set label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-.set select, .set input:not([type="checkbox"]) { width: 100%; }
-.set .ed-foot { padding: 12px 0 0; border-top: 1px solid var(--border); }
+.set select, .set input:not([type="checkbox"]) { width: 100%; min-height: 44px; }
+.set .ed-foot { position: sticky; bottom: 0; z-index: 1; padding: 12px 0 0; border-top: 1px solid var(--border); background: var(--surface); }
 /* The status line gets its own row, so a long message can't push Sync now off the footer. */
 .set .ed-foot #syncInfo { flex: 1 1 100%; margin-right: 0; }
 
@@ -693,7 +740,7 @@ dialog[open] { animation: pop .14s ease-out; }
 .toast {
   position: fixed;
   right: 16px;
-  bottom: 96px;
+  bottom: calc(96px + env(safe-area-inset-bottom));
   z-index: 40;
   background: var(--surface);
   border: 1px solid var(--border);
