@@ -12,12 +12,26 @@ export function emptyData() {
   return { version: 1, notes: {} };
 }
 
+// Notes saved before a note could hold several reminders had one 'reminder' object.
+// Turn it into the 'reminders' list. Alert state (notifiedFor) is per device and per reminder.
+export function upgradeNote(n) {
+  if (!n || typeof n !== 'object') return n;
+  if (!Array.isArray(n.reminders)) {
+    n.reminders = n.reminder ? [{ ...n.reminder, id: n.reminder.id || uid() }] : [];
+  }
+  n.reminders = n.reminders.filter(Boolean).map((r) => (r.id ? r : { ...r, id: uid() }));
+  delete n.reminder;
+  delete n.notifiedFor;
+  return n;
+}
+
 export function loadLocal() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
     // Reject data of the wrong shape rather than crash on it later.
     if (!parsed || typeof parsed !== 'object' || !parsed.notes || typeof parsed.notes !== 'object') return emptyData();
+    for (const n of Object.values(parsed.notes)) upgradeNote(n);
     return parsed;
   } catch {
     return emptyData();
@@ -38,8 +52,7 @@ export function newNote(partial = {}) {
     pinned: false,
     archived: false,
     trashed: false,
-    reminder: null,        // see recurrence.js for the shape
-    notifiedFor: null,     // ISO time of the last occurrence we alerted on (this device only)
+    reminders: [],         // see recurrence.js for the shape; a note can have several
     createdAt: now,
     updatedAt: now,
     deletedAt: null,       // tombstone: note is permanently deleted, kept so the deletion syncs
@@ -104,7 +117,7 @@ const hasVV = (n) => !!n.vv && Object.keys(n.vv).length > 0;
 
 // The parts of a note the user sees. Two notes with the same content are not a conflict.
 function contentOf(n) {
-  return JSON.stringify([n.title, n.body, n.color, n.pinned, n.archived, n.trashed, n.reminder, !!n.deletedAt]);
+  return JSON.stringify([n.title, n.body, n.color, n.pinned, n.archived, n.trashed, n.reminders, !!n.deletedAt]);
 }
 
 const newerUpdate = (x, y) => (Date.parse(y.updatedAt) > Date.parse(x.updatedAt) ? y : x);
@@ -123,6 +136,8 @@ export function mergeData(a, b) {
   for (const id of ids) {
     const x = a.notes?.[id];
     const y = b.notes?.[id];
+    if (x) upgradeNote(x);
+    if (y) upgradeNote(y);
     if (!x) { out.notes[id] = y; continue; }
     if (!y) { out.notes[id] = x; continue; }
     if (!hasVV(x) || !hasVV(y)) { out.notes[id] = newerUpdate(x, y); continue; }
@@ -139,8 +154,7 @@ export function mergeData(a, b) {
         ...x,
         id: copyId,
         title: x.title ? `${x.title} (conflict copy)` : 'Conflict copy',
-        notifiedFor: null,            // alerts are per device
-        reminder: null,               // one reminder, on the original note only
+        reminders: [],                // the reminders stay on the original note only
         vv: { [deviceId()]: 1 },
         deletedAt: null,
       };

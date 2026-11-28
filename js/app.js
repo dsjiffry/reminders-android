@@ -1,6 +1,6 @@
 // UI wiring: views, note cards, editor, reminders, settings and sync status.
 
-import { loadLocal, saveLocal, newNote, mergeData, bumpVV } from './model.js';
+import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
 import { sanitizeHtml, plainPreview, bindEditor, insertCheckline } from './editor.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
@@ -45,12 +45,13 @@ const now = () => new Date();
 const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const activeNotes = () => Object.values(data.notes).filter((n) => !n.deletedAt);
 const touch = (n) => { n.updatedAt = new Date().toISOString(); bumpVV(n); };
+const remindersOf = (n) => (Array.isArray(n?.reminders) ? n.reminders : []);
 const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
 const clampInt = (v, min, max, fallback) => {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
-const fingerprint = (n) => JSON.stringify([n.title, n.body, n.reminder, n.color, n.pinned, n.archived, n.trashed]);
+const fingerprint = (n) => JSON.stringify([n.title, n.body, n.reminders, n.color, n.pinned, n.archived, n.trashed]);
 const cur = () => (editingId ? data.notes[editingId] : null);
 
 // Track open dialogs in the order they were opened, so Back closes the one on top.
@@ -65,7 +66,7 @@ HTMLDialogElement.prototype.showModal = function showModalTracked() {
   }, { once: true });
 };
 const ZWSP = '​';
-const isBlank = (n) => !n.title.trim() && !plainPreview(n.body).replace(/[☐☑•\s]/g, '') && !n.reminder;
+const isBlank = (n) => !n.title.trim() && !plainPreview(n.body).replace(/[☐☑•\s]/g, '') && !remindersOf(n).length;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -162,7 +163,7 @@ async function applyWidgetToggles() {
 // Permanently delete: keep a tombstone so the deletion syncs to other devices.
 function purge(n) {
   const t = new Date().toISOString();
-  Object.assign(n, { title: '', body: '', reminder: null, pinned: false, deletedAt: t, updatedAt: t });
+  Object.assign(n, { title: '', body: '', reminders: [], pinned: false, deletedAt: t, updatedAt: t });
   bumpVV(n);
 }
 
@@ -198,7 +199,7 @@ function visibleNotes() {
   const q = query.trim().toLowerCase();
   return activeNotes().filter((n) => {
     if (q && !`${n.title} ${plainPreview(n.body)}`.toLowerCase().includes(q)) return false;
-    if (view === 'notes') return !n.archived && !n.trashed && (filter === 'all' || !!n.reminder);
+    if (view === 'notes') return !n.archived && !n.trashed && (filter === 'all' || remindersOf(n).length > 0);
     if (view === 'archive') return n.archived && !n.trashed;
     return n.trashed;
   });
@@ -304,7 +305,12 @@ function cardEl(n) {
   }
 
   const meta = el('div', 'meta');
-  if (n.reminder && !n.trashed) meta.append(reminderChip(n.reminder)); // trashed notes show no reminder
+  // Trashed notes show no reminder. Up to two chips, then a count.
+  const rs = remindersOf(n);
+  if (rs.length && !n.trashed) {
+    for (const r of rs.slice(0, 2)) meta.append(reminderChip(r));
+    if (rs.length > 2) meta.append(el('span', 'rem-more', `+${rs.length - 2}`));
+  }
   if (meta.childElementCount) card.append(meta);
 
   if (view === 'trash') {
@@ -344,8 +350,10 @@ function cardEl(n) {
 function renderReminders(container, notes) {
   const groups = { overdue: [], upcoming: [], done: [] };
   for (const n of notes) {
-    const s = reminderStatus(n.reminder);
-    groups[s.kind].push({ n, s });
+    for (const r of remindersOf(n)) {
+      const s = reminderStatus(r);
+      groups[s.kind].push({ n, r, s });
+    }
   }
   groups.upcoming.sort((a, b) => a.s.at - b.s.at);
   groups.overdue.sort((a, b) => b.s.at - a.s.at);
@@ -362,28 +370,28 @@ function renderReminders(container, notes) {
   }
 }
 
-function reminderRow({ n, s }) {
+function reminderRow({ n, r, s }) {
   const row = el('div', `rem-row ${s.kind}`);
   const check = el('button', 'rem-check', s.kind === 'done' ? '✓' : '');
   check.type = 'button';
   check.title = s.kind === 'done' ? 'Mark as not done' : 'Mark as done';
   check.setAttribute('aria-label', check.title);
-  check.addEventListener('click', (e) => { e.stopPropagation(); toggleDone(n); });
+  check.addEventListener('click', (e) => { e.stopPropagation(); toggleDone(n, r); });
 
   const info = el('div', 'rem-info');
   info.append(
     el('div', 'rem-title', n.title || plainPreview(n.body).split('\n')[0] || 'Untitled'),
     el('div', 'rem-sub',
-      `${s.kind === 'overdue' ? 'Was due ' : ''}${formatWhen(s.at, !n.reminder.time)} · ${describeRepeat(n.reminder)}`),
+      `${s.kind === 'overdue' ? 'Was due ' : ''}${formatWhen(s.at, !r.time)} · ${describeRepeat(r)}`),
   );
   row.append(check, info);
   row.addEventListener('click', () => openEditor(n.id));
   return row;
 }
 
-function toggleDone(n) {
-  const s = reminderStatus(n.reminder);
-  n.reminder.doneThrough = s.kind === 'done' ? null : s.at.toISOString();
+function toggleDone(n, r) {
+  const s = reminderStatus(r);
+  r.doneThrough = s.kind === 'done' ? null : s.at.toISOString();
   touch(n);
   save();
   renderAll();
@@ -400,7 +408,6 @@ function openEditor(id, isNew = false) {
   $('#edTitle').value = n.title || '';
   $('#edBody').innerHTML = sanitizeHtml(n.body);
   $('#saved').textContent = '';
-  setReminderUI(n.reminder);
   renderEditorMeta(n);
   $('#editor').showModal();
   syncSystemBars(); // the editor is open now, so the note's colour can be read
@@ -417,23 +424,50 @@ function createNote(asList = false) {
   if (asList) $('#edBody .check-text')?.focus(); // a new list starts at its first item, not the title
 }
 
-// Bottom-of-editor chip: "Remind me", or the reminder's time and repeat.
+// Editor reminder row: one chip per reminder (tap to change it), then "Remind me" / "Add reminder".
 function renderReminderChip(n) {
   if (!n) return;
-  const r = n.reminder;
-  if (!r) { $('#rmChip .rm-chip-text').textContent = 'Remind me'; return; }
-  const repeat = r.repeat?.freq && r.repeat.freq !== 'none' ? ` · ${describeRepeat(r)}` : '';
-  $('#rmChip .rm-chip-text').textContent = `${formatWhen(startOf(r), !r.time)}${repeat}`;
+  const rs = remindersOf(n);
+  $('#rmChip .rm-chip-text').textContent = rs.length ? 'Add reminder' : 'Remind me';
+  $('#rmChips').replaceChildren(...rs.map((r, i) => {
+    const repeat = r.repeat?.freq && r.repeat.freq !== 'none' ? ` · ${describeRepeat(r)}` : '';
+    const b = el('button', 'rm-chip-btn', `${formatWhen(startOf(r), !r.time)}${repeat}`);
+    b.type = 'button';
+    b.addEventListener('click', () => openReminderDialog(i));
+    return b;
+  }));
 }
 
-let rmBefore = null; // reminder as it was when the picker opened, for Cancel
+let rmIndex = -1; // which reminder the picker edits; -1 = a new one
 
-function openReminderDialog() {
+// The reminder the picker is editing, if any.
+const currentReminder = () => (rmIndex >= 0 ? remindersOf(cur())[rmIndex] : null);
+
+function openReminderDialog(index = -1) {
   const n = cur();
   if (!n) return;
-  rmBefore = n.reminder ? JSON.parse(JSON.stringify(n.reminder)) : null;
-  setReminderUI(rmBefore, { defaultOn: !rmBefore }); // tapping "Remind me" should start a reminder
+  rmIndex = index;
+  const current = index >= 0 ? remindersOf(n)[index] : null;
+  setReminderUI(current ? JSON.parse(JSON.stringify(current)) : null, { defaultOn: !current }); // "Remind me" starts a reminder
   $('#rmDialog').showModal();
+}
+
+// Save the picker into this note: add a reminder, change one, or remove one (when "Set a reminder" is off).
+function applyReminderDialog() {
+  const n = cur();
+  if (!n) return;
+  const list = remindersOf(n).slice();
+  const prev = rmIndex >= 0 ? list[rmIndex] : null;
+  const next = readReminderUI(prev);
+  if (next) {
+    const r = { ...next, id: prev?.id || uid() };
+    if (prev) list[rmIndex] = r; else list.push(r);
+  } else if (prev) {
+    list.splice(rmIndex, 1);
+  }
+  n.reminders = list;
+  commitEditor(); // saves only when something changed
+  renderReminderChip(n);
 }
 
 function renderEditorMeta(n) {
@@ -467,7 +501,6 @@ function commitEditor() {
   if (!n) return;
   n.title = $('#edTitle').value;
   n.body = sanitizeHtml($('#edBody').innerHTML);
-  n.reminder = readReminderUI(n.reminder);
   if (fingerprint(n) !== lastFingerprint) {
     lastFingerprint = fingerprint(n);
     touch(n);
@@ -587,7 +620,7 @@ function syncReminderControls() {
   $('#rmMonthDay').hidden = freq !== 'monthly' && freq !== 'yearly';
   $('#rmMonth').hidden = freq !== 'yearly';
   $('#rmTime').disabled = $('#rmAllDay').checked;
-  const r = on ? readReminderUI(cur()?.reminder) : null;
+  const r = on ? readReminderUI(currentReminder()) : null;
   $('#rmSummary').textContent = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
 }
 
@@ -597,15 +630,17 @@ function checkDueReminders() {
   const t = now();
   let changed = false;
   for (const n of activeNotes()) {
-    if (!n.reminder || n.trashed) continue;
-    // Look back one minute so a tick that lands just after the due time still fires.
-    const due = nextFor(n.reminder, new Date(t.getTime() - 60000));
-    if (!due || due > t) continue;
-    const key = due.toISOString();
-    if (n.notifiedFor === key) continue;
-    n.notifiedFor = key;
-    changed = true;
-    alertUser(n);
+    if (n.trashed) continue;
+    for (const r of remindersOf(n)) {
+      // Look back one minute so a tick that lands just after the due time still fires.
+      const due = nextFor(r, new Date(t.getTime() - 60000));
+      if (!due || due > t) continue;
+      const key = due.toISOString();
+      if (r.notifiedFor === key) continue;
+      r.notifiedFor = key; // per reminder, kept on this device only
+      changed = true;
+      alertUser(n);
+    }
   }
   if (changed) saveLocal(data);
   if (view === 'notes' && filter === 'reminders' && !$('#editor').open) renderAll();
@@ -909,18 +944,20 @@ async function rescheduleNativeUnsafe() {
   const list = [];
   const t = now();
   for (const n of activeNotes()) {
-    if (!n.reminder || n.trashed) continue;
-    let at = nextFor(n.reminder, t);
-    for (let i = 0; i < OCCURRENCES_AHEAD && at; i++) {
-      list.push({
-        id: notifId(`${n.id}|${at.toISOString()}`),
-        title: n.title || 'Reminder',
-        body: plainPreview(n.body).slice(0, 200) || 'Reminder',
-        schedule: { at },
-        channelId: 'reminders',
-        extra: { noteId: n.id },
-      });
-      at = nextOccurrence(n.reminder, at);
+    if (n.trashed) continue;
+    for (const r of remindersOf(n)) {
+      let at = nextFor(r, t);
+      for (let i = 0; i < OCCURRENCES_AHEAD && at; i++) {
+        list.push({
+          id: notifId(`${n.id}|${r.id}|${at.toISOString()}`),
+          title: n.title || 'Reminder',
+          body: plainPreview(n.body).slice(0, 200) || 'Reminder',
+          schedule: { at },
+          channelId: 'reminders',
+          extra: { noteId: n.id },
+        });
+        at = nextOccurrence(r, at);
+      }
     }
   }
   if (list.length) await ln.schedule({ notifications: list });
@@ -1066,12 +1103,12 @@ function wire() {
     if (!ok || !cur()) return;
     n.trashed = true; n.pinned = false; commitEditor(); $('#editor').close();
   });
-  $('#rmChip').addEventListener('click', openReminderDialog);
+  $('#rmChip').addEventListener('click', () => openReminderDialog(-1));
   $('#rmSave').addEventListener('click', () => {
-    commitEditor(); renderReminderChip(cur()); $('#rmDialog').close();
+    applyReminderDialog(); $('#rmDialog').close();
   });
   $('#rmCancel').addEventListener('click', () => {
-    setReminderUI(rmBefore); commitEditor(); renderReminderChip(cur()); $('#rmDialog').close();
+    $('#rmDialog').close(); // nothing is applied until Save
   });
   $('#edTitle').addEventListener('input', commitSoon);
   $('#edTitle').addEventListener('change', commitEditor);

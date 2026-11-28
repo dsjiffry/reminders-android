@@ -4,7 +4,7 @@
 // Accepts the Takeout .zip (reads Keep/*.json and Tasks/*.json from it) or loose JSON files.
 // HTML copies of Keep notes are ignored: the JSON copies carry the same content.
 
-import { newNote, bumpVV } from './model.js';
+import { newNote, bumpVV, uid } from './model.js';
 import { localDateString } from './recurrence.js';
 
 // Keep colours that exist in this app. Google's BROWN has no match, so it becomes orange.
@@ -122,7 +122,7 @@ export function taskToNote(task) {
     title: task.title || '',
     body: '',
     archived: completed,
-    reminder,
+    reminders: reminder ? [{ ...reminder, id: uid() }] : [],
     createdAt: task.created || task.updated || stamp,
     updatedAt: task.updated || task.created || stamp,
     importKey: `task:${task.id || `${task.title}|${task.created}`}`,

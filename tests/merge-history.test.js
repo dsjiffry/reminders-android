@@ -5,7 +5,7 @@ import { sameData } from '../js/sync.js';
 
 const note = (id, over = {}) => ({
   id, title: 'T', body: '<p>b</p>', color: 'default', pinned: false, archived: false,
-  trashed: false, reminder: null, notifiedFor: null, createdAt: '2026-11-28T10:00:00Z',
+  trashed: false, reminders: [], createdAt: '2026-11-28T10:00:00Z',
   updatedAt: '2026-11-28T10:00:00Z', deletedAt: null, vv: { A: 1 }, ...over,
 });
 const data = (...notes) => { const d = emptyData(); for (const n of notes) d.notes[n.id] = n; return d; };

@@ -27,10 +27,10 @@ test('an empty Keep note is skipped', () => {
 test('a completed task is archived; an open task with a start gets a reminder', () => {
   const done = taskToNote({ id: 'a', title: 'Done', status: 'completed', scheduled_time: { 0: { start: '2026-01-02T10:00:00Z' } } });
   assert.equal(done.archived, true);
-  assert.equal(done.reminder, null);
+  assert.equal(done.reminders.length, 0);
   const open = taskToNote({ id: 'b', title: 'Open', status: 'needsAction', scheduled_time: { 0: { start: '2026-01-02T00:00:00Z' } } });
   assert.equal(open.archived, false);
-  assert.ok(open.reminder && open.reminder.repeat.freq === 'none');
+  assert.ok(open.reminders.length === 1 && open.reminders[0].repeat.freq === 'none');
 });
 
 test('notesFromJsonText recognises Tasks and Keep files', () => {
@@ -83,8 +83,8 @@ test('a Keep note without a timestamp gets a content key, not "undefined"', () =
 
 test('an all-day task (UTC midnight) keeps its date and has no time', () => {
   const n = taskToNote({ id: 'c', title: 'Pay', status: 'needsAction', scheduled_time: { 0: { start: '2026-01-02T00:00:00.000Z' } } });
-  assert.equal(n.reminder.date, '2026-01-02');
-  assert.equal(n.reminder.time, null);
+  assert.equal(n.reminders[0].date, '2026-01-02');
+  assert.equal(n.reminders[0].time, null);
 });
 
 test('a null JSON file and null task entries do not break the import', () => {

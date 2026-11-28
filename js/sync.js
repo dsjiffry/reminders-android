@@ -120,7 +120,10 @@ export function sameData(a, b) {
 // already alerted, so it stays on the device.
 export function forSync(data) {
   const notes = {};
-  for (const [id, n] of Object.entries(data.notes || {})) notes[id] = { ...n, notifiedFor: null };
+  for (const [id, n] of Object.entries(data.notes || {})) {
+    const reminders = (n.reminders || []).map((r) => ({ ...r, notifiedFor: null }));
+    notes[id] = { ...n, notifiedFor: null, reminders };
+  }
   return { ...data, notes };
 }
 

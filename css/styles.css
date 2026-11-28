@@ -789,3 +789,8 @@ dialog[open] { animation: pop .14s ease-out; }
 }
 #editor .ed-head { padding-top: max(14px, env(safe-area-inset-top)); }
 #editor .ed-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+
+/* Several reminders per note: a row of chips in the editor, and a count on cards. */
+.rm-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.rm-chips:empty { display: none; }
+.rem-more { font-size: 12px; color: var(--muted); align-self: center; }
