@@ -49,6 +49,18 @@ const clampInt = (v, min, max, fallback) => {
 };
 const fingerprint = (n) => JSON.stringify([n.title, n.body, n.reminder, n.color, n.pinned, n.archived, n.trashed]);
 const cur = () => (editingId ? data.notes[editingId] : null);
+
+// Track open dialogs in the order they were opened, so Back closes the one on top.
+const openDialogs = [];
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function showModalTracked() {
+  nativeShowModal.call(this);
+  openDialogs.push(this);
+  this.addEventListener('close', () => {
+    const i = openDialogs.indexOf(this);
+    if (i >= 0) openDialogs.splice(i, 1);
+  }, { once: true });
+};
 const ZWSP = '​';
 const isBlank = (n) => !n.title.trim() && !plainPreview(n.body).replace(/[☐☑•\s]/g, '') && !n.reminder;
 
@@ -112,6 +124,8 @@ function askConfirm(title, text, okLabel = 'Delete') {
   $('#confText').textContent = text;
   $('#confYes').textContent = okLabel;
   const dlg = $('#confirm');
+  dlg.returnValue = ''; // a stale 'yes' from an earlier confirm must not carry over
+  $('#confYes').className = 'btn danger'; // every confirm here is destructive
   dlg.showModal();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'yes'), { once: true });
@@ -190,11 +204,10 @@ function renderAll() {
   const current = view === 'notes' ? (filter === 'reminders' ? 'reminders' : 'notes') : view;
   document.querySelectorAll('.drawer-nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.key === current));
   $('#viewTitle').textContent = VIEW_TITLES[current];
-  $('#emptyTrash').hidden = view !== 'trash';
-
   const sections = $('#sections');
   sections.replaceChildren();
   const list = visibleNotes();
+  $('#emptyTrash').hidden = view !== 'trash' || !list.length;
   for (const id of [...selected]) if (!list.some((n) => n.id === id)) selected.delete(id);
   $('#appBar').hidden = selected.size > 0;
   $('#selBar').hidden = selected.size === 0;
@@ -202,7 +215,8 @@ function renderAll() {
   const empty = $('#empty');
   empty.hidden = list.length > 0;
   const showingReminders = view === 'notes' && filter === 'reminders';
-  empty.textContent = showingReminders ? 'Add a reminder to any note and it will appear here.' : EMPTY_TEXT[view];
+  if (showingReminders) empty.textContent = 'Add a reminder to any note and it will appear here.';
+  else empty.textContent = query.trim() ? 'No matching notes.' : EMPTY_TEXT[view];
   if (!list.length) return;
 
   if (showingReminders) {
@@ -391,6 +405,7 @@ function createNote(asList = false) {
   if (asList) n.body = `<div class="checkline"><span class="box"></span><span class="check-text">${ZWSP}</span></div>`;
   data.notes[n.id] = n;
   openEditor(n.id, true);
+  if (asList) $('#edBody .check-text')?.focus(); // a new list starts at its first item, not the title
 }
 
 // Bottom-of-editor chip: "Remind me", or the reminder's time and repeat.
@@ -408,7 +423,7 @@ function openReminderDialog() {
   const n = cur();
   if (!n) return;
   rmBefore = n.reminder ? JSON.parse(JSON.stringify(n.reminder)) : null;
-  setReminderUI(rmBefore);
+  setReminderUI(rmBefore, { defaultOn: !rmBefore }); // tapping "Remind me" should start a reminder
   $('#rmDialog').showModal();
 }
 
@@ -418,6 +433,8 @@ function renderEditorMeta(n) {
   pin.classList.toggle('on', !!n.pinned);
   pin.title = n.pinned ? 'Unpin' : 'Pin';
   $('#edArchive').textContent = n.archived ? 'Unarchive' : 'Archive';
+  // Tint the editor itself so the chosen colour shows while editing, not only on the card.
+  $('#editor .ed').dataset.color = n.color || 'default';
   $('#colors').replaceChildren(...COLORS.map((c) => {
     const b = el('button', `swatch${(n.color || 'default') === c ? ' on' : ''}`);
     b.type = 'button';
@@ -501,11 +518,20 @@ function refreshWeekdayButtons() {
   }
 }
 
-function setReminderUI(r) {
-  const today = localDateString(now());
+// The default new reminder is the next 09:00, so it is never already in the past.
+function nextDefaultWhen() {
+  const d = now();
+  const t = new Date(d);
+  t.setHours(9, 0, 0, 0);
+  if (t <= d) t.setDate(t.getDate() + 1);
+  return t;
+}
+
+function setReminderUI(r, { defaultOn = false } = {}) {
+  const today = localDateString(nextDefaultWhen());
   const base = startOf(r ?? { date: today, time: '09:00' });
   const rep = r?.repeat || {};
-  $('#rmOn').checked = !!r;
+  $('#rmOn').checked = !!r || defaultOn;
   $('#rmDate').value = r?.date || today;
   $('#rmTime').value = r?.time || '09:00';
   $('#rmAllDay').checked = !!r && !r.time;
@@ -623,7 +649,10 @@ async function runSync(interactive) {
   try {
     const merged = await syncNow({ data, password: syncPassword, config: syncConfig, interactive });
     data = mergeData(data, merged); // keep edits made while the sync was running
+    // Store, then reschedule Android alarms and refresh widgets. Not save(): that would queue another sync.
     saveLocal(data);
+    scheduleNativeReminders();
+    scheduleWidgetPush();
     const time = now().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
     setStatus(`Synced at ${time} to ${PROVIDER_LABELS[syncConfig.provider]}`);
     renderAll();
@@ -762,6 +791,8 @@ const effectiveDark = () => {
 function applyThemeIcon() {
   $('#themeBtn').innerHTML = icon(effectiveDark() ? 'sun' : 'moon');
   $('#themeBtn').title = effectiveDark() ? 'Switch to light mode' : 'Switch to dark mode';
+  // Status and navigation bars follow the app theme (native plugin; no-op in a browser).
+  window.Capacitor?.Plugins?.SystemBars?.setTheme({ dark: effectiveDark() }).catch(() => {});
 }
 
 function toggleTheme() {
@@ -795,7 +826,17 @@ function scheduleNativeReminders() {
 
 // Replace all pending system notifications with the upcoming occurrences.
 async function rescheduleNative() {
+  try {
+    await rescheduleNativeUnsafe();
+  } catch (err) {
+    // Permission denied or a rejected schedule must not become an unhandled rejection.
+    console.warn('Could not schedule notifications', err);
+  }
+}
+
+async function rescheduleNativeUnsafe() {
   const ln = LN();
+  await channelsReady; // reminders are scheduled on a channel, so it must exist first
   const pending = await ln.getPending();
   if (pending.notifications.length) {
     await ln.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
@@ -811,6 +852,7 @@ async function rescheduleNative() {
         title: n.title || 'Reminder',
         body: plainPreview(n.body).slice(0, 200) || 'Reminder',
         schedule: { at },
+        channelId: 'reminders',
         extra: { noteId: n.id },
       });
       at = nextOccurrence(n.reminder, at);
@@ -819,12 +861,31 @@ async function rescheduleNative() {
   if (list.length) await ln.schedule({ notifications: list });
 }
 
+// Android notification channels: each one is a category the user can mute or restyle in system settings.
+// createChannel does not overwrite a channel the user has already changed.
+const CHANNELS = [
+  { id: 'reminders', name: 'Reminders', description: 'Alerts when a reminder is due', importance: 4 },
+  { id: 'sync', name: 'Sync and updates', description: 'Sync problems and new app versions', importance: 2 },
+];
+
+let channelsReady = Promise.resolve();
+function createChannels() {
+  const ln = LN();
+  if (!ln?.createChannel) return channelsReady;
+  channelsReady = (async () => {
+    for (const ch of CHANNELS) {
+      try { await ln.createChannel(ch); } catch { /* channel setup must not block the app */ }
+    }
+  })();
+  return channelsReady;
+}
+
 async function initNative() {
   // Apply widget taps first, then publish the snapshot so widgets match the app.
   if (await applyWidgetToggles()) renderAll();
   pushWidgetSnapshot(data);
   APP()?.addListener('appStateChange', async ({ isActive }) => {
-    if (!isActive) return;
+    if (!isActive) { if (editingId) commitEditor(); return; } // save before Android may kill the app
     if (await applyWidgetToggles()) renderAll();
     pushWidgetSnapshot(data);
   });
@@ -832,6 +893,7 @@ async function initNative() {
   // Google sign-in and the file picker do not work inside the Android WebView,
   // so only GitHub is offered on Android.
 
+  await createChannels(); // before any reminder is scheduled on a channel
   LN()?.requestPermissions?.();
   LN()?.addListener('localNotificationActionPerformed', (e) => {
     const id = e.notification.extra?.noteId;
@@ -839,10 +901,15 @@ async function initNative() {
   });
   APP()?.addListener('backButton', () => {
     if (selected.size) return clearSelection();
+    // Top layer first: the newest dialog, then the drawer, then leave the app.
+    const top = openDialogs[openDialogs.length - 1];
+    if (top) {
+      if (top.id === 'confirm') top.close('no'); // Back cancels a confirm, never confirms it
+      else top.close();
+      return;
+    }
     if ($('#drawer').classList.contains('open')) return closeDrawer();
-    const open = document.querySelector('dialog[open]');
-    if (open) open.close();
-    else APP().exitApp();
+    APP().exitApp();
   });
   scheduleNativeReminders();
   if (checkIsDue()) runUpdateCheck(true);
@@ -862,8 +929,32 @@ function wire() {
     });
   });
   $('#menuBtn').addEventListener('click', openDrawer);
+  // Swipe right from the left edge opens the menu. The start must be within 40px of the edge.
+  // Android's own back gesture uses the very edge (about the first 20dp), so the zone starts just inside it.
+  let edgeStart = null;
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    const busy = $('#drawer').classList.contains('open') || document.querySelector('dialog[open]');
+    edgeStart = !busy && t.clientX <= 40 ? { x: t.clientX, y: t.clientY } : null;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!edgeStart) return;
+    const t = e.touches[0];
+    if (t.clientX - edgeStart.x > 60 && Math.abs(t.clientY - edgeStart.y) < 40) {
+      edgeStart = null;
+      openDrawer();
+    }
+  }, { passive: true });
+  document.addEventListener('touchend', () => { edgeStart = null; }, { passive: true });
   $('#scrim').addEventListener('click', closeDrawer);
   $('#themeBtn').addEventListener('click', toggleTheme);
+  // Save an open note when the page is hidden or closed, not only when the editor closes.
+  document.addEventListener('visibilitychange', () => { if (document.hidden && editingId) commitEditor(); });
+  window.addEventListener('pagehide', () => { if (editingId) commitEditor(); });
+  // With no explicit theme choice, follow the system when it changes while the app is open.
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (!document.documentElement.dataset.theme) applyThemeIcon();
+  });
   $('#search').addEventListener('input', (e) => { query = e.target.value; renderAll(); });
   $('#emptyTrash').addEventListener('click', emptyTrash);
 

@@ -15,7 +15,10 @@ export function emptyData() {
 export function loadLocal() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : emptyData();
+    const parsed = raw ? JSON.parse(raw) : null;
+    // Reject data of the wrong shape rather than crash on it later.
+    if (!parsed || typeof parsed !== 'object' || !parsed.notes || typeof parsed.notes !== 'object') return emptyData();
+    return parsed;
   } catch {
     return emptyData();
   }

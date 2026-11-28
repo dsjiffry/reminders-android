@@ -173,7 +173,10 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
 
 /* ---------- app bar and content ---------- */
 .app { min-height: 100vh; }
-.main { padding: 0 8px 110px; min-width: 0; }
+/* One 16px gutter for titles, cards and the FAB. App bar icons are 40px boxes
+   with a 22px glyph, so the app bar is pulled out by 16px and padded 7px:
+   the glyph then sits exactly on the 16px gutter. */
+.main { padding: 0 16px 110px; min-width: 0; }
 
 .appbar {
   position: sticky;
@@ -182,7 +185,8 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 12px 8px 8px;
+  margin: 0 -16px;
+  padding: 8px 7px;
   background: var(--bg);
 }
 .search {
@@ -213,7 +217,7 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px 4px;
+  padding: 12px 0 4px;
 }
 .content-head h1 { font-size: 22px; font-weight: 500; }
 
@@ -223,7 +227,7 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   text-transform: uppercase;
   letter-spacing: .08em;
   font-weight: 600;
-  padding: 16px 10px 8px;
+  padding: 16px 0 8px;
 }
 
 /* ---------- drawer ---------- */
@@ -244,11 +248,13 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   transition: transform .22s ease;
 }
 .drawer.open { transform: none; }
+/* No shadow while closed, so the blur does not leak onto the left edge. */
+.drawer:not(.open) { box-shadow: none; }
 .drawer-head {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 18px 16px 22px;
+  padding: 18px 18px 22px;
   font-size: 20px;
   font-weight: 500;
 }
@@ -440,7 +446,7 @@ svg.i {
 .card[data-color="pink"]   { background: var(--c-pink); border-color: transparent; }
 
 /* ---------- reminder list ---------- */
-.rem-list { display: flex; flex-direction: column; gap: 8px; padding: 0 2px; }
+.rem-list { display: flex; flex-direction: column; gap: 8px; padding: 0; }
 .rem-row {
   display: flex;
   align-items: center;
@@ -477,7 +483,7 @@ svg.i {
 /* ---------- floating action button ---------- */
 .fab-stack {
   position: fixed;
-  right: 20px;
+  right: 16px;
   bottom: 24px;
   z-index: 15;
   display: flex;
@@ -512,6 +518,8 @@ svg.i {
   cursor: pointer;
 }
 .fab:hover { filter: brightness(1.05); }
+/* Centre the + icon in the button (it was sitting left of centre). */
+.fab { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 
 /* ---------- dialogs ---------- */
 dialog {
@@ -528,7 +536,7 @@ dialog[open] { animation: pop .14s ease-out; }
 @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.99); } to { opacity: 1; transform: none; } }
 
 .ed { display: flex; flex-direction: column; max-height: 88vh; }
-.ed-head { display: flex; align-items: center; gap: 6px; padding: 14px 14px 4px 22px; }
+.ed-head { display: flex; align-items: center; gap: 6px; padding: 14px 14px 4px 20px; }
 .ed-head h2 { font-size: 20px; font-weight: 500; flex: 1; }
 .ed-title {
   flex: 1;
@@ -537,7 +545,7 @@ dialog[open] { animation: pop .14s ease-out; }
   background: transparent;
   font-size: 20px;
   font-weight: 500;
-  padding: 6px 4px;
+  padding: 6px 0;
   color: var(--text);
 }
 .ed-title:focus { outline: none; }
@@ -545,7 +553,7 @@ dialog[open] { animation: pop .14s ease-out; }
 .icon-btn#edPin { opacity: .45; }
 .icon-btn#edPin.on { opacity: 1; }
 
-.toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 18px; border-bottom: 1px solid var(--border); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .tb {
   background: none;
   border: 1px solid transparent;
@@ -562,7 +570,7 @@ dialog[open] { animation: pop .14s ease-out; }
 .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 
 .ed-body {
-  padding: 14px 22px;
+  padding: 14px 20px;
   min-height: 200px;
   overflow: auto;
   outline: none;
@@ -602,7 +610,7 @@ dialog[open] { animation: pop .14s ease-out; }
 .check-text { flex: 1; min-width: 0; outline: none; }
 .checkline.checked .check-text { text-decoration: line-through; color: var(--muted); }
 
-.ed-reminder { border-top: 1px solid var(--border); padding: 12px 22px; display: flex; flex-direction: column; gap: 10px; }
+.ed-reminder { border-top: 1px solid var(--border); padding: 12px 20px; display: flex; flex-direction: column; gap: 10px; }
 .switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
 .rm-fields { display: flex; flex-direction: column; gap: 10px; }
 .rm-fields > input, .rm-fields > select, .rm-fields > .inline { align-self: flex-start; }
@@ -629,12 +637,13 @@ dialog[open] { animation: pop .14s ease-out; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 18px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
 .ed-foot .saved { margin-right: auto; color: var(--muted); font-size: 12px; }
-.ed-foot .colors { display: flex; gap: 6px; margin-right: 6px; }
+/* Nine colour swatches are too wide to share a row with the buttons, so they get their own row on top. */
+.ed-foot .colors { display: flex; gap: 6px; flex: 1 1 100%; order: -1; }
 .swatch {
   width: 24px;
   height: 24px;
@@ -655,8 +664,19 @@ dialog[open] { animation: pop .14s ease-out; }
 .swatch[data-color="purple"] { background: var(--c-purple); }
 .swatch[data-color="pink"]   { background: var(--c-pink); }
 
+/* The editor takes the note's colour, same as its card. */
+.ed[data-color="red"]    { background: var(--c-red); }
+.ed[data-color="orange"] { background: var(--c-orange); }
+.ed[data-color="yellow"] { background: var(--c-yellow); }
+.ed[data-color="green"]  { background: var(--c-green); }
+.ed[data-color="teal"]   { background: var(--c-teal); }
+.ed[data-color="blue"]   { background: var(--c-blue); }
+.ed[data-color="purple"] { background: var(--c-purple); }
+.ed[data-color="pink"]   { background: var(--c-pink); }
+
 .set { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; width: min(580px, 92vw); max-height: 88vh; overflow: auto; }
 .set section { display: flex; flex-direction: column; gap: 10px; }
+.set .ed-head { padding: 0; margin-right: -9px; }
 .set label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .set select, .set input:not([type="checkbox"]) { width: 100%; }
 .set .ed-foot { padding: 12px 0 0; border-top: 1px solid var(--border); }
@@ -665,7 +685,7 @@ dialog[open] { animation: pop .14s ease-out; }
 /* ---------- toast ---------- */
 .toast {
   position: fixed;
-  right: 20px;
+  right: 16px;
   bottom: 96px;
   z-index: 40;
   background: var(--surface);
@@ -687,9 +707,9 @@ dialog[open] { animation: pop .14s ease-out; }
   .scrim { display: none !important; }
   #menuBtn { display: none; }
   .main { margin-left: 290px; padding: 0 24px 110px; }
-  .appbar, .selbar { padding-left: 0; padding-right: 0; }
+  .appbar, .selbar { margin: 0; padding-left: 0; padding-right: 0; }
   .grid { columns: 260px; }
-  .fab-stack { right: 32px; }
+  .fab-stack { right: 24px; }
 }
 
 @media (min-width: 600px) and (max-width: 999px) {
@@ -704,7 +724,8 @@ dialog[open] { animation: pop .14s ease-out; }
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 12px 8px 8px;
+  margin: 0 -16px;
+  padding: 8px 7px;
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
@@ -736,3 +757,26 @@ dialog[open] { animation: pop .14s ease-out; }
 .conf h2 { font-size: 20px; font-weight: 500; }
 .conf .ed-foot { padding: 8px 0 0; border-top: 0; justify-content: flex-end; }
 .conf .switch { font-size: 15px; }
+
+/* ---------- note editor: fills the whole screen (not a popup) ---------- */
+#editor {
+  inset: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+#editor .ed {
+  height: 100%;
+  max-height: none;
+}
+#editor .ed-body {
+  flex: 1 1 auto;
+  min-height: 160px;
+}
+#editor .ed-head { padding-top: max(14px, env(safe-area-inset-top)); }
+#editor .ed-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
