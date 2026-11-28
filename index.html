@@ -65,6 +65,7 @@
       <p class="empty" id="empty" hidden></p>
     </main>
 
+    <div class="fab-fade" aria-hidden="true"></div>
     <div class="fab-stack">
       <div class="fab-menu" id="fabMenu" hidden>
         <button type="button" class="fab-item" id="fabList"><span data-icon="check-square"></span>List</button>
@@ -120,6 +121,7 @@
       <label class="switch"><input type="checkbox" id="rmOn"> Set a reminder</label>
       <div class="rm-fields" id="rmFields" hidden>
         <input type="date" id="rmDate" aria-label="Reminder date">
+        <span class="hint" id="rmWeekday" aria-live="polite"></span>
         <input type="time" id="rmTime" aria-label="Reminder time">
         <label class="inline"><input type="checkbox" id="rmAllDay"> All day</label>
         <select id="rmFreq" aria-label="Repeat">

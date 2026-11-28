@@ -710,6 +710,9 @@ function readReminderUI(prev) {
 function syncReminderControls() {
   const on = $('#rmOn').checked;
   $('#rmFields').hidden = !on;
+  // The date input does not show the weekday, so say it next to the field.
+  const picked = $('#rmDate').value ? new Date($('#rmDate').value + 'T12:00') : null;
+  $('#rmWeekday').textContent = picked && !Number.isNaN(picked) ? picked.toLocaleDateString(undefined, { weekday: 'long' }) : '';
   const freq = $('#rmFreq').value;
   $('#rmRepeat').hidden = freq === 'none';
   $('#rmUnit').textContent = { daily: 'day(s)', weekly: 'week(s)', monthly: 'month(s)', yearly: 'year(s)' }[freq] || '';

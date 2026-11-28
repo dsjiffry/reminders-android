@@ -57,8 +57,8 @@ html[data-theme="dark"] {
   --chip-bg: rgba(232, 234, 237, .12);
   --danger: #f28b82;
   --danger-soft: #5c2b29;
-  --fab-bg: #004a77;
-  --fab-text: #c2e7ff;
+  --fab-bg: #c2e7ff;
+  --fab-text: #001d35;
   --card-bg: #202124;
   --card-border: #5f6368;
   --shadow: 0 1px 2px rgba(0, 0, 0, .5);
@@ -93,8 +93,8 @@ html[data-theme="dark"] {
     --chip-bg: rgba(232, 234, 237, .12);
     --danger: #f28b82;
     --danger-soft: #5c2b29;
-    --fab-bg: #004a77;
-    --fab-text: #c2e7ff;
+    --fab-bg: #c2e7ff;
+    --fab-text: #001d35;
     --card-bg: #202124;
     --card-border: #5f6368;
     --shadow: 0 1px 2px rgba(0, 0, 0, .5);
@@ -660,6 +660,8 @@ dialog[open] { animation: pop .14s ease-out; }
 .rm-fields { display: flex; flex-direction: column; gap: 10px; }
 .rm-fields > input, .rm-fields > select { align-self: stretch; width: 100%; min-height: 44px; }
 .rm-fields > .inline { align-self: flex-start; }
+.rm-fields .inline { color: var(--text); }
+#rmWeekday { margin-top: -6px; }
 .inline { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 14px; }
 .rm-row-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rm-row-inline input[type="number"] { width: 72px; }
@@ -871,3 +873,47 @@ dialog[open] { animation: pop .14s ease-out; }
 .rm-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .rm-chips:empty { display: none; }
 .rem-more { font-size: 12px; color: var(--muted); align-self: center; }
+
+/* ---------- UI/UX pass (1.1.7) ---------- */
+/* "Saved" gets its own line under the buttons, so the buttons never wrap around it. */
+.ed-foot .saved { flex: 1 1 100%; order: 2; margin: 0; }
+/* While typing, hide the reminder block so the writing area keeps its room above the keyboard. */
+#editor:has(.ed-body:focus) .ed-reminder { display: none; }
+/* Colour row: a soft fade at the right edge says there are more colours to scroll to. */
+.ed-foot .colors {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+          mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+/* Buttons, tabs and chips are not text to select, so a long press does not open the copy menu. */
+.btn, .icon-btn, .fab-item, .tb, .swatch, .nav-item, .chip, .switch, .weekdays button {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Content fades out behind the + button instead of sitting under it. */
+.fab-fade {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 130px;
+  background: linear-gradient(to top, var(--bg) 35%, transparent);
+  pointer-events: none;
+  z-index: 12;
+}
+/* Settings: block buttons share the full width, and the sticky footer has a clear edge. */
+.set section .btn { width: 100%; justify-content: center; }
+.set .ed-foot { padding-top: 16px; box-shadow: 0 -10px 14px -10px rgba(0, 0, 0, .22); }
+/* Reminder chips on cards: an empty ring for a reminder still to do (a filled tick now means done). */
+.chip .rchk { background: none; border: 2px solid currentColor; }
+.chip .rchk::after { display: none; }
+.chip.danger .rchk { background: none; }
+.card .chip { text-wrap: balance; }
+/* Pin: a bit larger and fully visible; the editor's pin shows as an accent icon, not a filled disc. */
+.pin-ico { opacity: 1; }
+.pin-ico svg.i { width: 17px; height: 17px; }
+.icon-btn#edPin.on { background: none; color: var(--accent); }
+/* Empty search message: readable size and weight. */
+.empty { font-size: 16px; font-weight: 500; padding-top: 96px; }
+/* Clear button in search: normal size, matching the other icons. */
+.search input::-webkit-search-cancel-button { transform: none; }
