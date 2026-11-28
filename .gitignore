@@ -22,6 +22,21 @@ android/keystore.properties
 *.jks
 google-services.json
 
+# Local secrets, sync config and personal exports: never commit these
+**/local.properties
+**/keystore.properties
+releases/
+*.zip
+Takeout/
+*export*/
+.env*
+*.p12
+*.pem
+*.key
+sync_config*
+*secret*.json
+*token*
+
 # Editor and OS files
 .vscode/
 .idea/

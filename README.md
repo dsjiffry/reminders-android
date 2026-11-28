@@ -1,24 +1,35 @@
-# Reminders (Android)
+# Reminders: a Google Keep alternative for Android
 
-A notes app for Android that combines notes with reminders. Notes have bold, underline, bullet and checkbox formatting. Any note can get a one-off or repeating reminder. A home-screen widget shows a note with working checkboxes. Data can be synced as an encrypted file to a GitHub repository (public or private).
+A free Android notes app that combines **notes with reminders**, a **home-screen note widget with checklists**, and **encrypted sync to your own GitHub repository**. No account, no ads, no tracking.
+
+## Why this app exists
+
+Google moved Keep-only users over to Google Tasks. We tried Tasks, and it did not work for how we take notes, so we built this app: a Keep-style notes app for Android that keeps the notes-and-reminders workflow, with your data under your control.
+
+If you are looking for a Google Keep alternative, a notes app with reminders, or a simple checklist app for Android, this is it.
 
 ## Features
 
-- Notes with **bold**, *italic*, underline, bulleted and numbered lists, and checkboxes (tap a box to tick it; Enter adds the next line).
-- Pin, colour, archive, trash and search. Light and dark themes, with a toggle in the top bar.
-- Reminders with a date and time, or all day (fires at 09:00).
-- Repeats: daily, weekly on chosen weekdays, monthly on a day, yearly on a month and day. Every N days, weeks, months or years.
-- Overdue, Upcoming and Done views. Mark a reminder done to skip that occurrence.
-- Android notifications for reminders, including when the app is closed. The next 10 occurrences are scheduled.
-- Home-screen widget: pick a note, see its title and first 8 lines, and tap checklist rows to tick them. Tapping other text opens the app.
-- Encrypted sync to GitHub: the data is merged with the remote copy (newest edit wins per note, deletions propagate), then encrypted with **AES-256-GCM**. The key comes from your password through **PBKDF2-SHA256 (600,000 iterations)**. The password is never stored.
+- **Notes** with bold, italic, underline, bulleted and numbered lists, and checkboxes. Tap a box to tick it. Enter adds the next line.
+- **Keep-style layout**: colourful cards in a masonry grid, pin, colour, archive, trash and search.
+- **Light and dark themes**, with a toggle in the top bar.
+- **Reminders** with a date and time, or all day (fires at 09:00).
+- **Repeats**: daily, weekly on chosen weekdays, monthly on a day, yearly on a month and day, or every N days, weeks, months or years.
+- **Overdue, Upcoming and Done** views. Mark a reminder done to skip that occurrence.
+- **Notifications**, including when the app is closed. The next 10 occurrences are scheduled.
+- **Home-screen widget**: pick a note and see its title and checklist. The list scrolls, checkbox taps tick items, and the round open button opens the note in the app.
+- **Encrypted sync to GitHub**: notes are merged with the remote copy (newest edit wins per note, deletions propagate), then encrypted with **AES-256-GCM**. The key comes from your password through **PBKDF2-SHA256 (600,000 iterations)**. The password is never stored.
+- **Import** from a Google Keep Takeout export.
 
-## Build and install
+## Install
+
+Download the latest APK from the [Releases](../../releases) page and install it on your phone. You may need to allow installs from your browser or file manager.
+
+## Build from source
 
 Requirements: Node 18+, Java 17 or newer, and the Android SDK (Platform 34 or newer, with Build Tools).
 
 ```powershell
-cd D:\Users\Shehan\Documents\Claude\reminders-app
 npm install
 npm run android
 cd android
@@ -29,7 +40,7 @@ The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Insta
 
 `npm run android` copies the web code from `index.html`, `css/` and `js/` into `www/`, then syncs it into the Android project. Run it after every change to the app code.
 
-`android\local.properties` holds your SDK path and is specific to this computer.
+`android\local.properties` holds your SDK path and is specific to your computer. Release builds need your own signing key in `android\keystore.properties`, which is never committed.
 
 ## Set up GitHub sync
 
@@ -38,24 +49,8 @@ The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Insta
 
 Only the encrypted file is committed. The token is stored on the device.
 
-## Widget
-
-1. Long-press an empty spot on the home screen, open **Widgets**, and pick **Reminders**.
-2. Drag it onto the screen. Choose the note it should show. The app must have been opened at least once so the notes list is loaded.
-
-Checkbox taps are applied to the note the next time the app runs. The widget does not refresh while the app is closed, so open the app to see edits made elsewhere.
-
 ## Tests
 
 ```powershell
 npm test
 ```
-
-Runs recurrence rules, merge logic and encryption round-trips with Node's built-in test runner.
-
-## Limits
-
-- Sync is GitHub only. Google Drive sign-in and local-file sync are not offered on Android.
-- Forgetting the sync password means the synced copy cannot be recovered.
-- The widget shows up to 8 lines of a note.
-- Sync runs manually, plus an automatic sync about 10 seconds after edits when GitHub is set up and the password was entered in this session.
