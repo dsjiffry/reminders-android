@@ -29,6 +29,26 @@ export function saveSyncConfig(cfg) {
   window.Capacitor?.Plugins?.SyncStore?.set({ json: JSON.stringify(cfg) }).catch(() => {});
 }
 
+// The sync password, encrypted by the Android Keystore (native SyncSecret plugin).
+// On web or when the plugin is missing, the password is kept only in memory.
+export async function storeSyncPassword(password) {
+  try {
+    await window.Capacitor?.Plugins?.SyncSecret?.store({ password });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadSyncPassword() {
+  try {
+    const result = await window.Capacitor?.Plugins?.SyncSecret?.load();
+    return result?.password || '';
+  } catch {
+    return '';
+  }
+}
+
 // After a restore onto a new install, the browser storage is empty but the native copy
 // may exist. Copy it back so the settings show up. Returns true when it restored something.
 export async function restoreSyncConfigIfMissing() {

@@ -10,6 +10,7 @@ import {
 } from './update.js';
 import {
   syncNow, loadSyncConfig, saveSyncConfig, restoreSyncConfigIfMissing, PROVIDER_LABELS,
+  storeSyncPassword, loadSyncPassword,
 } from './sync.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -33,7 +34,8 @@ let lastFingerprint = '';
 let syncPassword = '';                 // kept in memory only
 let syncConfig = loadSyncConfig();
 let selectedWeekdays = new Set([1]);
-let autoSyncTimer = null;
+let syncPending = false;               // a save happened and a sync is due
+let syncRunning = false;
 let commitTimer = null;
 
 // ---------- small helpers ----------
@@ -85,6 +87,7 @@ function button(label, onClick, cls = 'btn') {
 function save() {
   saveLocal(data);
   scheduleAutoSync();
+  flushAutoSync();
   scheduleNativeReminders();
   scheduleWidgetPush();
 }
@@ -492,6 +495,7 @@ function onEditorClosed() {
   editingIsNew = false;
   renderAll();
   syncSystemBars(); // back to the app theme
+  flushAutoSync(); // main screen is back: sync any save made in the editor
 }
 
 // ---------- reminder controls inside the editor ----------
@@ -666,6 +670,8 @@ function initialStatus() {
 async function runSync(interactive) {
   if (!syncConfig.provider) return setStatus('Sync is off. Choose a location in settings.');
   if (!syncPassword) return setStatus('Enter your sync password in settings first.', true);
+  if (syncRunning) { syncPending = true; return; } // run again once the current sync ends
+  syncRunning = true;
   if (editingId) commitEditor();
   setStatus('Syncing…');
   try {
@@ -680,13 +686,32 @@ async function runSync(interactive) {
     renderAll();
   } catch (err) {
     setStatus(err.message || 'Sync failed', true);
+  } finally {
+    syncRunning = false;
+    flushAutoSync();
   }
 }
 
+// A save marks a sync as due. It runs when the main screen is shown (editor closed),
+// never while the editor is open, so typing is not interrupted.
 function scheduleAutoSync() {
+  if (!syncConfig.provider) return;
+  syncPending = true;
+}
+
+function flushAutoSync() {
+  if (!syncPending || $('#editor').open) return;
   if (!syncConfig.provider || !syncPassword) return;
-  clearTimeout(autoSyncTimer);
-  autoSyncTimer = setTimeout(() => runSync(false), 10000);
+  syncPending = false;
+  runSync(false);
+}
+
+// Remember the password typed in settings: in memory and in the Keystore.
+async function rememberPassword() {
+  const typed = $('#syncPassword').value;
+  if (!typed) return;
+  syncPassword = typed;
+  await storeSyncPassword(typed);
 }
 
 function showProviderFields() {
@@ -1067,10 +1092,16 @@ function wire() {
   $('#settingsBtn').addEventListener('click', openSettings);
   $('#setClose').addEventListener('click', () => $('#settings').close());
   $('#syncProvider').addEventListener('change', showProviderFields);
-  $('#saveSettings').addEventListener('click', () => { readSettingsForm(); setStatus('Settings saved.'); });
-  $('#syncNow').addEventListener('click', () => {
+  $('#saveSettings').addEventListener('click', async () => {
     readSettingsForm();
-    syncPassword = $('#syncPassword').value;
+    await rememberPassword();
+    setStatus('Settings saved.');
+    syncPending = true; // settings are provided: sync now, then on every save
+    flushAutoSync();
+  });
+  $('#syncNow').addEventListener('click', async () => {
+    readSettingsForm();
+    await rememberPassword();
     runSync(true);
   });
   $('#updCheck').addEventListener('click', () => runUpdateCheck(false));
@@ -1088,7 +1119,8 @@ async function init() {
   buildMonths();
   // After a backup restore, bring back the sync settings saved in app data.
   if (await restoreSyncConfigIfMissing()) syncConfig = loadSyncConfig();
-  saveSyncConfig(syncConfig); // copy existing settings to app data (covers installs from before this change)
+  saveSyncConfig(syncConfig);
+  syncPassword = await loadSyncPassword(); // from the Keystore, so syncing works without retyping // copy existing settings to app data (covers installs from before this change)
   wire();
   applyThemeIcon();
   renderAll();
