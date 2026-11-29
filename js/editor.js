@@ -4,7 +4,7 @@
 
 const ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'BR', 'DIV', 'P', 'UL', 'OL', 'LI', 'SPAN']);
 const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'IMG']);
-const ALLOWED_CLASSES = new Set(['checkline', 'checked', 'box', 'check-text']);
+const ALLOWED_CLASSES = new Set(['checkline', 'checked', 'box', 'check-text', 'grip']);
 const ZWSP = '​';
 
 export function sanitizeHtml(html) {
@@ -17,6 +17,11 @@ function cleanChildren(parent) {
   for (const node of [...parent.childNodes]) {
     if (node.nodeType === Node.TEXT_NODE) continue;
     if (node.nodeType !== Node.ELEMENT_NODE || DROP_TAGS.has(node.tagName)) {
+      node.remove();
+      continue;
+    }
+    // Drag handles are display-only. Never store them, so they do not leak into text or the saved body.
+    if (node.classList?.contains('grip')) {
       node.remove();
       continue;
     }
@@ -49,7 +54,24 @@ export function makeCheckline(text = '', checked = false) {
   line.className = 'checkline' + (checked ? ' checked' : '');
   line.innerHTML = '<span class="box"></span><span class="check-text"></span>';
   line.querySelector('.check-text').textContent = text || ZWSP;
+  line.append(makeGrip());
   return line;
+}
+
+// The drag handle at the right of a checklist line. It is not text, so it is never saved as text.
+function makeGrip() {
+  const grip = document.createElement('span');
+  grip.className = 'grip';
+  grip.contentEditable = 'false';
+  grip.setAttribute('aria-hidden', 'true');
+  return grip;
+}
+
+// Older notes and imported lists have no handle yet. Add one to each checklist line.
+export function ensureGrips(editor) {
+  for (const line of editor.querySelectorAll('.checkline')) {
+    if (!line.querySelector(':scope > .grip')) line.append(makeGrip());
+  }
 }
 
 function placeCaret(el) {
@@ -166,6 +188,45 @@ export function bindEditor(editor, onChange) {
       onChange();
     }
   });
+
+  // Drag a line by its handle to move it. Works with touch too (touch-action is none on the handle).
+  // Ticking a box still re-sorts checked lines to the bottom.
+  // The editor (not the moved line) holds the pointer, so the drag keeps going while the line moves.
+  let dragging = null;
+  let dragCarriesCaret = false;
+  editor.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest?.('.grip');
+    if (!grip || !editor.contains(grip)) return;
+    e.preventDefault();
+    dragging = grip.parentElement;
+    const sel = window.getSelection();
+    dragCarriesCaret = !!sel?.anchorNode && dragging.contains(sel.anchorNode);
+    dragging.classList.add('dragging');
+    editor.setPointerCapture?.(e.pointerId);
+  });
+  editor.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    for (const other of editor.querySelectorAll('.checkline')) {
+      if (other === dragging) continue;
+      const r = other.getBoundingClientRect();
+      if (e.clientY < r.top || e.clientY > r.bottom) continue;
+      if (e.clientY < r.top + r.height / 2) other.before(dragging);
+      else other.after(dragging);
+      break;
+    }
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    const line = dragging;
+    line.classList.remove('dragging');
+    dragging = null;
+    // Moving a line can drop the caret. Put it back in the line the caret was in.
+    if (dragCarriesCaret) placeCaret(line.querySelector('.check-text'));
+    onChange();
+  };
+  editor.addEventListener('pointerup', endDrag);
+  editor.addEventListener('pointercancel', endDrag);
+  editor.addEventListener('lostpointercapture', endDrag);
 
   editor.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.shiftKey) return;

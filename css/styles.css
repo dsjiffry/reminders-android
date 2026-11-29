@@ -661,6 +661,23 @@ dialog[open] { animation: pop .14s ease-out; }
   transform: rotate(45deg);
 }
 .check-text { flex: 1; min-width: 0; outline: none; }
+/* Drag handle on each checklist line. touch-action: none lets a finger drag it instead of scrolling. */
+.checkline .grip {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.checkline .grip::before { content: '≡'; }
+.checkline.dragging { opacity: 0.6; }
+.checkline.dragging .grip { cursor: grabbing; }
 .checkline.checked .check-text { text-decoration: line-through; color: var(--muted); }
 
 .ed-reminder { border-top: 1px solid var(--border); padding: 12px 20px; display: flex; flex-direction: column; gap: 10px; }

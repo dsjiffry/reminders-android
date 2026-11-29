@@ -76,4 +76,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Lets the in-app updater open the installer for a downloaded release -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Reminders fire on time. Android 12+ asks the user to allow "Alarms & reminders" for the app. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 </manifest>

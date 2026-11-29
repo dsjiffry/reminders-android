@@ -2,7 +2,7 @@
 
 import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
-import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist } from './editor.js';
+import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist, ensureGrips } from './editor.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -502,6 +502,7 @@ function openEditor(id, isNew = false) {
   lastFingerprint = fingerprint(n);
   $('#edTitle').value = n.title || '';
   $('#edBody').innerHTML = sanitizeHtml(n.body);
+  ensureGrips($('#edBody'));
   $('#saved').textContent = '';
   syncUncheckButton();
   renderEditorMeta(n);
@@ -784,6 +785,7 @@ async function refreshNotifyButton() {
     hint.textContent = granted
       ? 'Reminders alert you at the set time, even when the app is closed.'
       : 'Notifications are off, so reminders will not alert you. If Allow does nothing, turn them on for Reminders in Android settings.';
+    refreshExactRow();
     return;
   }
   hint.textContent = 'Reminders alert while this page is open.';
@@ -793,6 +795,23 @@ async function refreshNotifyButton() {
     denied: 'Blocked in browser settings',
     default: 'Allow notifications',
   }[Notification.permission];
+}
+
+// Android 12+ "Alarms & reminders": without it, reminders still alert but can be late.
+// Shown only on Android, and only when the permission is missing (on Android 11 and older it is always granted).
+let exactWasGranted = null;
+async function refreshExactRow() {
+  const row = $('#exactRow');
+  const ln = LN();
+  if (!row || !ln?.checkExactNotificationSetting) { if (row) row.hidden = true; return; }
+  const r = await ln.checkExactNotificationSetting().catch(() => null);
+  const granted = r?.exact_alarm === 'granted';
+  row.hidden = granted;
+  if (granted) {
+    // The user just turned it on: reschedule so the next alerts use exact timing.
+    if (exactWasGranted === false) scheduleNativeReminders();
+  }
+  exactWasGranted = granted;
 }
 
 // ---------- sync ----------
@@ -1039,13 +1058,30 @@ async function rescheduleNative() {
   }
 }
 
+// Android 12+ needs the user to allow "Alarms & reminders". Without it, alarms fire late.
+const EXACT_ASKED_KEY = 'reminders.exactAsked';
+async function exactAlarmsGranted(ln) {
+  try {
+    const r = await ln.checkExactNotificationSetting();
+    return r?.exact_alarm === 'granted';
+  } catch {
+    return false;
+  }
+}
+
 async function rescheduleNativeUnsafe() {
   const ln = LN();
   await channelsReady; // reminders are scheduled on a channel, so it must exist first
   const pending = await ln.getPending();
-  if (pending.notifications.length) {
-    await ln.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+  const oldIds = pending.notifications.map((n) => n.id);
+
+  // Ask for the permission once, not on every edit. If it stays denied, alarms fall back to inexact.
+  let exact = await exactAlarmsGranted(ln);
+  if (!exact && !localStorage.getItem(EXACT_ASKED_KEY)) {
+    localStorage.setItem(EXACT_ASKED_KEY, '1');
+    exact = true; // the plugin shows the one-time prompt while it schedules
   }
+
   const previews = new Map();
   const list = upcomingAlerts(Object.values(data.notes), now(), OCCURRENCES_AHEAD).map(({ note: n, reminderId, at }) => {
     if (!previews.has(n.id)) previews.set(n.id, plainPreview(n.body).slice(0, 200));
@@ -1053,12 +1089,19 @@ async function rescheduleNativeUnsafe() {
       id: notifId(`${n.id}|${reminderId}|${at.toISOString()}`),
       title: n.title || 'Reminder',
       body: previews.get(n.id) || 'Reminder',
-      schedule: { at },
+      // Allowed during Doze, so the alert fires at its time, not minutes later.
+      schedule: { at, allowWhileIdle: true },
+      isExactNotification: exact,
       channelId: 'reminders',
       extra: { noteId: n.id },
     };
   });
   if (list.length) await ln.schedule({ notifications: list });
+
+  // Drop old alarms only after the new ones are set, so a failed schedule keeps the old ones.
+  const wanted = new Set(list.map((n) => n.id));
+  const stale = oldIds.filter((id) => !wanted.has(id));
+  if (stale.length) await ln.cancel({ notifications: stale.map((id) => ({ id })) });
 }
 
 // Android notification channels: each one is a category the user can mute or restyle in system settings.
@@ -1361,6 +1404,16 @@ function wire() {
     refreshNotifyButton();
   });
   $('#testNotifyBtn').addEventListener('click', sendTestNotification);
+  $('#exactBtn').addEventListener('click', async () => {
+    // Opens the system screen for "Alarms & reminders". The user switches it on there.
+    await LN()?.changeExactNotificationSetting?.().catch(() => null);
+    refreshExactRow();
+    refreshNotifyButton();
+  });
+  // Coming back from system settings: show the current state.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isNative()) refreshNotifyButton();
+  });
 }
 
 // Shows one test notification about 5 seconds from now, on the same channel reminders use.
