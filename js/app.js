@@ -2,7 +2,7 @@
 
 import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
-import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist, ensureGrips } from './editor.js';
+import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist, repairChecklines } from './editor.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -499,10 +499,11 @@ function openEditor(id, isNew = false) {
   if (!n || $('#editor').open) return;
   editingId = id;
   editingIsNew = isNew;
-  lastFingerprint = fingerprint(n);
   $('#edTitle').value = n.title || '';
   $('#edBody').innerHTML = sanitizeHtml(n.body);
-  ensureGrips($('#edBody'));
+  repairChecklines($('#edBody'));
+  // The baseline is the note as commitEditor reads it back, after the repair, so opening alone is not an edit.
+  lastFingerprint = fingerprint({ ...n, title: $('#edTitle').value, body: sanitizeHtml($('#edBody').innerHTML) });
   $('#saved').textContent = '';
   syncUncheckButton();
   renderEditorMeta(n);
@@ -601,9 +602,12 @@ function commitEditor() {
   clearTimeout(commitTimer);
   const n = cur();
   if (!n) return;
-  n.title = $('#edTitle').value;
-  n.body = sanitizeHtml($('#edBody').innerHTML);
-  if (fingerprint(n) !== lastFingerprint) {
+  // Compare first, and only store the text when it changed, so opening and closing a note never edits it.
+  const title = $('#edTitle').value;
+  const body = sanitizeHtml($('#edBody').innerHTML);
+  if (fingerprint({ ...n, title, body }) !== lastFingerprint) {
+    n.title = title;
+    n.body = body;
     lastFingerprint = fingerprint(n);
     touch(n);
     save();
