@@ -21,7 +21,7 @@ If you are looking for a Google Keep alternative, a notes app with reminders, or
 
 ## Features
 
-- **Notes** with bold, italic, underline, bulleted and numbered lists, and checkboxes. Tap a box to tick it. Enter adds the next line.
+- **Notes** with bold, italic, underline, bulleted and numbered lists, and checkboxes. Tap a box to tick it, in the note or on its card. Enter adds the next line.
 - **Keep-style layout**: colourful cards in a masonry grid, pin, colour, archive, trash and search.
 - **Light and dark themes**, with a toggle in the top bar.
 - **Reminders** with a date and time, or all day (fires at 09:00).

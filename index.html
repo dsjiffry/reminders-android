@@ -77,7 +77,8 @@
 
   <!-- Note editor -->
   <dialog id="editor">
-    <div class="ed">
+    <!-- The page itself takes focus when the editor opens, not a text field, so the keyboard stays down. -->
+    <div class="ed" tabindex="-1" autofocus>
       <div class="ed-head">
         <input id="edTitle" class="ed-title" placeholder="Title" maxlength="200">
         <button class="icon-btn" id="edPin" title="Pin" aria-label="Pin" data-icon="pin"></button>
@@ -143,6 +144,7 @@
           <select id="rmMonth" aria-label="Month" hidden></select>
         </div>
         <p class="rm-summary" id="rmSummary"></p>
+        <p class="rm-warn" id="rmPast" role="status" hidden></p>
       </div>
       <div class="ed-foot">
         <button class="btn" id="rmCancel">Cancel</button>

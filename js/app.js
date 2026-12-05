@@ -4,9 +4,9 @@ import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.j
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
 import {
   sanitizeHtml, plainPreview, previewLines, bindEditor, toggleChecklist, repairChecklines,
-  breakWordAtCaret, focusBodyEnd,
+  breakWordAtCaret, focusBodyEnd, toggleBodyLine,
 } from './editor.js';
-import { clampInt, emptyText } from './ui-logic.js';
+import { clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone } from './ui-logic.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -24,6 +24,7 @@ const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', '
 const VIEW_TITLES = { notes: 'Notes', reminders: 'Reminders', archive: 'Archive', trash: 'Trash' };
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
 const DAY_MS = 86400000;
+const UNDO_MS = 7000; // how long the Undo message stays
 
 let data = loadLocal();
 let view = 'notes';
@@ -138,7 +139,52 @@ async function deleteSelected() {
   }
   const ok = await askConfirm('Move to trash?', `${plural(notes.length, 'note')} will move to the trash. You can restore them from there.`, 'Move to trash');
   if (!ok) return;
-  applyToSelected((n) => { n.trashed = true; n.pinned = false; });
+  applyToSelected((n) => { n.trashed = true; }); // the pin is kept, so Restore brings it back pinned
+}
+
+// ---------- archive and undo ----------
+
+// A message across the bottom with an Undo button. Only the latest change can be undone.
+function showUndo(message, undo) {
+  document.querySelector('.toast.snack')?.remove();
+  const bar = el('div', 'toast snack');
+  bar.setAttribute('role', 'status');
+  const timer = setTimeout(() => bar.remove(), UNDO_MS);
+  bar.append(el('span', '', message), button('Undo', () => { clearTimeout(timer); bar.remove(); undo(); }));
+  document.body.append(bar);
+}
+
+// Offer to take a change back. Each item is { id, was, stamp }: the note as it was before, and the
+// edit time the change wrote. `revert` puts one note back and says whether it did.
+function offerUndo(message, items, revert) {
+  if (!items.length) return;
+  showUndo(message, () => {
+    for (const { id, was, stamp } of items) {
+      const n = data.notes[id]; // look it up again: a sync may have replaced the object
+      if (revert(n, was, stamp)) bumpVV(n); // a new edit for sync, even though the edit time goes back
+    }
+    save();
+    renderAll();
+  });
+}
+
+const beforeArchive = (n) => ({ archived: n.archived, updatedAt: n.updatedAt });
+
+function offerArchiveUndo(items) {
+  offerUndo(items.length === 1 ? 'Note archived' : `${items.length} notes archived`, items, undoArchive);
+}
+
+// Archive notes from the list. Pins are kept, so unarchiving brings them back pinned.
+function archiveNotes(notes) {
+  const items = notes.filter((n) => !n.archived).map((n) => {
+    const was = beforeArchive(n);
+    n.archived = true;
+    touch(n);
+    return { id: n.id, was, stamp: n.updatedAt };
+  });
+  save();
+  renderAll();
+  offerArchiveUndo(items);
 }
 
 // ---------- confirmation dialog ----------
@@ -183,14 +229,6 @@ function purge(n) {
   const t = new Date().toISOString();
   Object.assign(n, { title: '', body: '', reminders: [], pinned: false, deletedAt: t, updatedAt: t });
   bumpVV(n);
-}
-
-// Status of a reminder right now: upcoming, done, or overdue (one-off that passed).
-function reminderStatus(r) {
-  const next = nextFor(r, now());
-  if (next) return { kind: 'upcoming', at: next };
-  const done = !!r.doneThrough && new Date(r.doneThrough) >= startOf(r);
-  return { kind: done ? 'done' : 'overdue', at: startOf(r) };
 }
 
 // Times always show as 12-hour with AM/PM, whatever the phone's locale says, e.g. "9:05 AM".
@@ -283,8 +321,8 @@ function sectionEl(title, notes) {
 
 // Keep-style reminder chip on cards: blue tick + time, red when overdue.
 function reminderChip(r) {
-  const s = reminderStatus(r);
-  if (s.kind === 'done') return chip('Done', 'chip done');
+  const s = reminderStatus(r, now());
+  if (s.kind === 'done') return chip(`Done · ${formatWhen(s.at, !r.time)}`, 'chip done');
   const repeats = r.repeat?.freq && r.repeat.freq !== 'none' ? ' ⟳' : '';
   const label = `${s.kind === 'overdue' ? 'Overdue · ' : ''}${formatWhen(s.at, !r.time)}${repeats}`;
   const c = chip(label, `chip${s.kind === 'overdue' ? ' danger' : ''}`);
@@ -306,6 +344,32 @@ function appendParts(target, parts) {
   }
 }
 
+// A checkbox on a card: a tap ticks the item without opening the note (see the card's click handler).
+// The button is much larger than the box drawn in it.
+function cardBox(item, index) {
+  const b = el('button', 'ck-hit');
+  b.type = 'button';
+  b.dataset.line = index;
+  b.setAttribute('role', 'checkbox');
+  b.setAttribute('aria-checked', String(item.checked));
+  b.setAttribute('aria-label', item.parts.map((p) => p.text).join('').trim() || 'Empty item');
+  b.append(el('span', 'ck-box'));
+  return b;
+}
+
+// Tick from the card. The edit time stays, so the card keeps its place (sectionEl sorts by it), and
+// the version counter still moves, so sync sees a new version. The widget and reminders update via save().
+function tickOnCard(id, index) {
+  const n = data.notes[id];
+  if (!n || n.deletedAt || n.trashed) return;
+  const body = toggleBodyLine(n.body, index);
+  if (body === null) return;
+  n.body = body;
+  bumpVV(n);
+  save();
+  renderAll();
+}
+
 function cardEl(n) {
   const card = el('article', 'card');
   card.dataset.color = n.color || 'default';
@@ -319,13 +383,16 @@ function cardEl(n) {
   }
 
   if (n.title) card.append(el('h3', '', n.title));
-  const lines = previewLines(new DOMParser().parseFromString(`<body>${n.body || ''}</body>`, 'text/html').body);
+  const body = new DOMParser().parseFromString(`<body>${n.body || ''}</body>`, 'text/html').body;
+  const lines = previewLines(body);
   if (lines.some((l) => l.box)) {
     const items = lines.filter((l) => l.box || l.parts.length);
-    const list = el('div', 'ck-list');
+    const tickable = view !== 'trash';
+    const boxes = [...body.querySelectorAll('.checkline')];
+    const list = el('div', `ck-list${tickable ? ' tick' : ''}`);
     for (const it of items.slice(0, 12)) {
       const row = el('div', `ck-row${it.box ? '' : ' plain'}${it.checked ? ' checked' : ''}`);
-      if (it.box) row.append(el('span', 'ck-box'));
+      if (it.box) row.append(tickable ? cardBox(it, boxes.indexOf(it.node)) : el('span', 'ck-box'));
       const text = el('span', 'ck-text', it.marker);
       appendParts(text, it.parts);
       row.append(text);
@@ -366,10 +433,12 @@ function cardEl(n) {
   }
   // Selection works in every view. Only the normal views open the editor on a tap.
   const open = () => { if (view !== 'trash') openEditor(n.id); };
-  card.addEventListener('click', () => {
+  card.addEventListener('click', (e) => {
     if (card.dataset.dragged) { delete card.dataset.dragged; return; } // a swipe is not a tap
     if (pressFired) { pressFired = false; return; }
-    if (selected.size) toggleSelect(n.id);
+    if (selected.size) { toggleSelect(n.id); return; }
+    const box = e.target.closest('.ck-hit');
+    if (box) tickOnCard(n.id, Number(box.dataset.line));
     else open();
   });
   card.addEventListener('keydown', (e) => {
@@ -410,7 +479,8 @@ function cardEl(n) {
       const dx = e.clientX - swipe.x;
       const dy = e.clientY - swipe.y;
       if (!swipe.dragging && Math.abs(dx) > 10 && Math.abs(dx) > 2 * Math.abs(dy)) swipe.dragging = true;
-      if (swipe.dragging) slideTo(dx);
+      // A pinned note cannot be swiped: it only gives a little and springs back (see pointerup).
+      if (swipe.dragging) slideTo(n.pinned ? Math.sign(dx) * Math.min(Math.abs(dx) / 4, 20) : dx);
     });
     card.addEventListener('pointerup', (e) => {
       if (!swipe) return;
@@ -420,15 +490,16 @@ function cardEl(n) {
       swipe = null;
       if (!wasDragging) return;
       card.dataset.dragged = '1'; // the click that follows this pointerup must not open the note
-      if (Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) { slideTo(0); return; }
+      // Pinned notes are not swiped away: unpin first. Nothing is archived or saved here.
+      if (n.pinned || Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) { slideTo(0); return; }
       clearTimeout(pressTimer);
       const dir = Math.sign(dx);
       card.style.transition = 'transform 200ms ease, opacity 200ms ease';
       card.style.transform = `translateX(${dir * card.offsetWidth}px)`;
       card.style.opacity = '0';
       setTimeout(() => {
-        n.archived = !n.archived;
-        n.pinned = false;
+        if (!n.archived) { archiveNotes([n]); return; }
+        n.archived = false;
         touch(n);
         save();
         renderAll();
@@ -444,7 +515,7 @@ function renderReminders(container, notes) {
   const groups = { overdue: [], upcoming: [], done: [] };
   for (const n of notes) {
     for (const r of remindersOf(n)) {
-      const s = reminderStatus(r);
+      const s = reminderStatus(r, now());
       groups[s.kind].push({ n, r, s });
     }
   }
@@ -483,11 +554,14 @@ function reminderRow({ n, r, s }) {
 }
 
 function toggleDone(n, r) {
-  const s = reminderStatus(r);
+  const s = reminderStatus(r, now());
+  const was = { reminderId: r.id, doneThrough: r.doneThrough, updatedAt: n.updatedAt };
   r.doneThrough = s.kind === 'done' ? null : s.at.toISOString();
   touch(n);
   save();
   renderAll();
+  if (s.kind === 'done') return;
+  offerUndo('Marked as done', [{ id: n.id, was: { ...was, marked: r.doneThrough }, stamp: n.updatedAt }], undoDone);
 }
 
 // ---------- editor ----------
@@ -508,17 +582,21 @@ function openEditor(id, isNew = false) {
   $('#editor').showModal();
   syncStyleButtons();
   syncSystemBars(); // the editor is open now, so the note's colour can be read
-  (n.title ? $('#edBody') : $('#edTitle')).focus();
+  // A new note is ready for typing. An existing one opens for reading, with the keyboard down.
+  if (isNew) $('#edTitle').focus();
 }
 
 function createNote(asList = false) {
   if (view === 'archive' || view === 'trash') view = 'notes';
+  const forReminder = view === 'notes' && filter === 'reminders';
   selected.clear();
   const n = newNote();
   if (asList) n.body = `<div class="checkline"><span class="box"></span><span class="check-text">${ZWSP}</span></div>`;
   data.notes[n.id] = n;
   openEditor(n.id, true);
   if (asList) $('#edBody .check-text')?.focus(); // a new list starts at its first item, not the title
+  // "+" on the Reminders list starts with the picker. Cancel leaves a new note that is dropped if left empty.
+  if (forReminder) openReminderDialog(-1);
 }
 
 // Editor reminder row: one chip per reminder (tap to change it), then "Remind me" / "Add reminder".
@@ -528,7 +606,9 @@ function renderReminderChip(n) {
   $('#rmChip .rm-chip-text').textContent = rs.length ? 'Add reminder' : 'Remind me';
   $('#rmChips').replaceChildren(...rs.map((r, i) => {
     const repeat = r.repeat?.freq && r.repeat.freq !== 'none' ? ` · ${describeRepeat(r)}` : '';
-    const b = el('button', 'rm-chip-btn', `${formatWhen(startOf(r), !r.time)}${repeat}`);
+    const { kind } = reminderStatus(r, now());
+    const state = { done: 'Done · ', overdue: 'Overdue · ' }[kind] || '';
+    const b = el('button', `rm-chip-btn${state ? ` ${kind}` : ''}`, `${state}${formatWhen(startOf(r), !r.time)}${repeat}`);
     b.type = 'button';
     b.addEventListener('click', () => openReminderDialog(i));
     return b;
@@ -736,7 +816,8 @@ function syncReminderControls() {
   $('#rmWeekdays').hidden = freq !== 'weekly';
   $('#rmMonthDay').hidden = freq !== 'monthly' && freq !== 'yearly';
   $('#rmMonth').hidden = freq !== 'yearly';
-  $('#rmTime').disabled = $('#rmAllDay').checked;
+  // An all-day reminder has no time. The field is only hidden, so its value is back when "All day" is off.
+  $('#rmTime').hidden = $('#rmAllDay').checked;
   // The date picker's CLEAR leaves no date: nothing can be saved until one is picked.
   const noDate = on && !$('#rmDate').value;
   $('#rmSave').disabled = noDate;
@@ -744,6 +825,9 @@ function syncReminderControls() {
   const r = on && !noDate ? readReminderUI(currentReminder()) : null;
   const summary = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
   $('#rmSummary').textContent = noDate ? 'Pick a date to save the reminder.' : summary;
+  const warning = pastWarning(r, now()); // a warning only: Save stays usable
+  $('#rmPast').textContent = warning;
+  $('#rmPast').hidden = !warning;
 }
 
 // ---------- notifications ----------
@@ -766,6 +850,7 @@ function checkDueReminders() {
   }
   if (changed) saveLocal(data);
   if (view === 'notes' && filter === 'reminders' && !$('#editor').open) renderAll();
+  if ($('#editor').open) renderReminderChip(cur()); // a reminder can become overdue while the note is open
 }
 
 function alertUser(n) {
@@ -1323,7 +1408,11 @@ function wire() {
     const pin = !selectedNotes().every((n) => n.pinned);
     applyToSelected((n) => { n.pinned = pin; });
   });
-  $('#selArchive').addEventListener('click', () => applyToSelected((n) => { n.archived = true; n.pinned = false; }));
+  $('#selArchive').addEventListener('click', () => {
+    const notes = selectedNotes();
+    selected.clear();
+    archiveNotes(notes);
+  });
   $('#selTrash').addEventListener('click', deleteSelected);
   $('#selRestore').addEventListener('click', () => applyToSelected((n) => { n.trashed = false; }));
   $('#selAll').addEventListener('click', () => {
@@ -1350,13 +1439,20 @@ function wire() {
   });
   $('#edArchive').addEventListener('click', () => {
     const n = cur(); if (!n) return;
-    n.archived = !n.archived; n.pinned = false; commitEditor(); $('#editor').close();
+    commitEditor(); // typing not yet saved is its own edit, which Undo leaves alone
+    const was = beforeArchive(n);
+    n.archived = !n.archived;
+    commitEditor();
+    // Undo is for Archive only, and not for a blank new note, which is discarded as the editor closes.
+    const items = n.archived && !(editingIsNew && isBlank(n)) ? [{ id: n.id, was, stamp: n.updatedAt }] : [];
+    $('#editor').close();
+    offerArchiveUndo(items);
   });
   $('#edTrash').addEventListener('click', async () => {
     const n = cur(); if (!n) return;
     const ok = await askConfirm('Delete note?', 'This note moves to the trash. You can restore it from there.', 'Delete');
     if (!ok || !cur()) return;
-    n.trashed = true; n.pinned = false; commitEditor(); $('#editor').close();
+    n.trashed = true; commitEditor(); $('#editor').close();
   });
   $('#rmChip').addEventListener('click', () => openReminderDialog(-1));
   $('#rmSave').addEventListener('click', () => {

@@ -52,7 +52,8 @@ export function plainPreview(html) {
 const STYLE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u' };
 
 // The note as card preview lines: { box, checked, marker, parts: [{ text, b, i, u }] }.
-// Plain data, so the card is built from text only and stored HTML is never injected.
+// A checklist line also has `node`, its element in `root`, so a box on a card can find its line again.
+// The card is built from text only and stored HTML is never injected.
 // Search and notifications keep using plainPreview.
 export function previewLines(root) {
   const lines = [];
@@ -83,7 +84,7 @@ export function previewLines(root) {
       flush();
     } else if (node.classList.contains('checkline')) {
       flush();
-      open({ box: true, checked: node.classList.contains('checked'), marker: '' });
+      open({ box: true, checked: node.classList.contains('checked'), marker: '', node });
       walkAll([...node.childNodes].find((c) => c.classList?.contains('check-text')) ?? node, true);
       flush();
     } else if (tag === 'UL' || tag === 'OL') {
@@ -554,6 +555,22 @@ function moveChecklistLine(editor, line) {
   }
 }
 
+// Tick or untick a line, then move it where ticked or unticked lines go.
+function tickLine(root, line) {
+  line.classList.toggle('checked');
+  moveChecklistLine(root, line);
+}
+
+// The same tick on a stored note body, for the boxes on cards. `index` counts all .checkline
+// elements in the body. Only that line changes and moves. Returns null when there is no such line.
+export function toggleBodyLine(html, index) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  const line = doc.body.querySelectorAll('.checkline')[index];
+  if (!line) return null;
+  tickLine(doc.body, line);
+  return sanitizeHtml(doc.body.innerHTML);
+}
+
 // Wire up checkbox behaviour: click the box to tick it, Enter starts a new
 // checklist line, Enter on an empty line leaves the checklist, and Backspace at the
 // start of a line removes an empty line or joins a text line onto the one above.
@@ -569,12 +586,15 @@ export function bindEditor(editor, onChange) {
     placeCaret(text);
   });
 
+  // While the note is not being typed in, ticking a box must not focus it and raise the keyboard.
+  editor.addEventListener('mousedown', (e) => {
+    if (document.activeElement !== editor && e.target.closest?.('.box')) e.preventDefault();
+  });
+
   editor.addEventListener('click', (e) => {
     const box = e.target.closest?.('.box');
     if (box && editor.contains(box)) {
-      const line = box.parentElement;
-      line.classList.toggle('checked');
-      moveChecklistLine(editor, line);
+      tickLine(editor, box.parentElement);
       onChange();
     }
   });

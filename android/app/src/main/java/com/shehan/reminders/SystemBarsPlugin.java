@@ -43,6 +43,9 @@ public class SystemBarsPlugin extends Plugin {
             Window w = getActivity().getWindow();
             // Edge-to-edge draws the bars over the window background, so set that too.
             w.setBackgroundDrawable(new ColorDrawable(bg));
+            // A new window background can wipe the padding that keeps the app clear of the system
+            // bars. Ask for the insets again so it is put back, with or without the keyboard.
+            w.getDecorView().requestApplyInsets();
             w.setStatusBarColor(bg);
             w.setNavigationBarColor(bg);
 
