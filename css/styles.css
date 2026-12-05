@@ -615,7 +615,9 @@ dialog[open] { animation: pop .14s ease-out; }
   font: inherit;
   font-size: 13px;
 }
-.tb:hover { background: var(--chip-bg); }
+.tb.on { background: var(--chip-bg); }
+/* Hover only with a mouse: on a touch screen it sticks to the last button tapped. */
+@media (hover: hover) { .tb:hover { background: var(--chip-bg); } }
 .tb { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; }
 .tb svg.i { width: 19px; height: 19px; stroke-width: 2; }
 .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
@@ -690,10 +692,13 @@ dialog[open] { animation: pop .14s ease-out; }
 .inline { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 14px; }
 .rm-row-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rm-row-inline input[type="number"] { width: 72px; }
-.weekdays { display: flex; gap: 6px; flex-wrap: wrap; }
+/* All seven days on one row: the circles shrink a little on a narrow phone. */
+.weekdays { display: flex; align-items: center; gap: 4px; }
 .weekdays button {
-  width: 44px;
-  height: 44px;
+  flex: 0 1 44px;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -705,6 +710,8 @@ dialog[open] { animation: pop .14s ease-out; }
 }
 .weekdays button.on { background: var(--accent); color: var(--accent-text); border-color: transparent; }
 .rm-summary { margin: 0; font-size: 13px; color: var(--accent); font-weight: 500; }
+.rm-summary.error { color: var(--danger); }
+#rmSave:disabled { opacity: .45; cursor: default; }
 
 .ed-foot {
   display: flex;

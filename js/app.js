@@ -2,7 +2,11 @@
 
 import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
 import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
-import { sanitizeHtml, plainPreview, bindEditor, toggleChecklist, repairChecklines } from './editor.js';
+import {
+  sanitizeHtml, plainPreview, previewLines, bindEditor, toggleChecklist, repairChecklines,
+  breakWordAtCaret, focusBodyEnd,
+} from './editor.js';
+import { clampInt, emptyText } from './ui-logic.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -18,11 +22,6 @@ import { canAlert, upcomingAlerts } from './alerts.js';
 const $ = (sel) => document.querySelector(sel);
 const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
 const VIEW_TITLES = { notes: 'Notes', reminders: 'Reminders', archive: 'Archive', trash: 'Trash' };
-const EMPTY_TEXT = {
-  notes: 'Notes you add will show up here.',
-  archive: 'Archived notes live here.',
-  trash: 'Nothing in the trash.',
-};
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
 const DAY_MS = 86400000;
 
@@ -48,11 +47,8 @@ const activeNotes = () => Object.values(data.notes).filter((n) => !n.deletedAt);
 const touch = (n) => { n.updatedAt = new Date().toISOString(); bumpVV(n); };
 const remindersOf = (n) => (Array.isArray(n?.reminders) ? n.reminders : []);
 const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
-const clampInt = (v, min, max, fallback) => {
-  const n = parseInt(v, 10);
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
-};
-const fingerprint = (n) => JSON.stringify([n.title, n.body, n.reminders, n.color, n.pinned, n.archived, n.trashed]);
+// U+200B only marks a word break (breakWordAtCaret), so a body that differs only by it is not an edit.
+const fingerprint = (n) => JSON.stringify([n.title, (n.body || '').replaceAll(ZWSP, ''), n.reminders, n.color, n.pinned, n.archived, n.trashed]);
 const cur = () => (editingId ? data.notes[editingId] : null);
 
 // Track open dialogs in the order they were opened, so Back closes the one on top.
@@ -261,8 +257,7 @@ function renderAll() {
   const empty = $('#empty');
   empty.hidden = list.length > 0;
   const showingReminders = view === 'notes' && filter === 'reminders';
-  if (showingReminders) empty.textContent = 'Add a reminder to any note and it will appear here.';
-  else empty.textContent = query.trim() ? 'No matching notes.' : EMPTY_TEXT[view];
+  empty.textContent = emptyText(current, query);
   if (!list.length) return;
 
   if (showingReminders) {
@@ -297,22 +292,18 @@ function reminderChip(r) {
   return c;
 }
 
-// Lines of a note for its card: checkbox rows and plain text rows.
-function bodyItems(html) {
-  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
-  const items = [];
-  for (const node of doc.body.childNodes) {
-    if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('checkline')) {
-      const text = (node.querySelector('.check-text')?.textContent || '').replaceAll(ZWSP, '').trim();
-      items.push({ text, box: true, checked: node.classList.contains('checked') });
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      for (const text of plainPreview(node.outerHTML).split('\n')) if (text.trim()) items.push({ text, box: false });
-    } else {
-      const text = node.textContent.replaceAll(ZWSP, '').trim();
-      if (text) items.push({ text, box: false });
+// Adds preview text with its bold/italic/underline. Text nodes only, never HTML.
+function appendParts(target, parts) {
+  for (const p of parts) {
+    let node = document.createTextNode(p.text);
+    for (const tag of ['u', 'i', 'b']) {
+      if (!p[tag]) continue;
+      const wrap = document.createElement(tag);
+      wrap.append(node);
+      node = wrap;
     }
+    target.append(node);
   }
-  return items;
 }
 
 function cardEl(n) {
@@ -328,20 +319,27 @@ function cardEl(n) {
   }
 
   if (n.title) card.append(el('h3', '', n.title));
-  const items = bodyItems(n.body);
-  if (items.some((i) => i.box)) {
+  const lines = previewLines(new DOMParser().parseFromString(`<body>${n.body || ''}</body>`, 'text/html').body);
+  if (lines.some((l) => l.box)) {
+    const items = lines.filter((l) => l.box || l.parts.length);
     const list = el('div', 'ck-list');
     for (const it of items.slice(0, 12)) {
       const row = el('div', `ck-row${it.box ? '' : ' plain'}${it.checked ? ' checked' : ''}`);
       if (it.box) row.append(el('span', 'ck-box'));
-      row.append(el('span', 'ck-text', it.text));
+      const text = el('span', 'ck-text', it.marker);
+      appendParts(text, it.parts);
+      row.append(text);
       list.append(row);
     }
     if (items.length > 12) list.append(el('div', 'ck-more', `+${items.length - 12} more`));
     card.append(list);
-  } else {
-    const preview = plainPreview(n.body);
-    if (preview) card.append(el('div', 'preview', preview));
+  } else if (lines.length) {
+    const preview = el('div', 'preview');
+    lines.forEach((l, i) => {
+      preview.append(`${i ? '\n' : ''}${l.marker}`);
+      appendParts(preview, l.parts);
+    });
+    card.append(preview);
   }
 
   const meta = el('div', 'meta');
@@ -508,6 +506,7 @@ function openEditor(id, isNew = false) {
   syncUncheckButton();
   renderEditorMeta(n);
   $('#editor').showModal();
+  syncStyleButtons();
   syncSystemBars(); // the editor is open now, so the note's colour can be read
   (n.title ? $('#edBody') : $('#edTitle')).focus();
 }
@@ -590,6 +589,14 @@ function renderEditorMeta(n) {
     return b;
   }));
   syncSystemBars();
+}
+
+// B, I and U are lit while that style is on at the caret.
+function syncStyleButtons() {
+  const inBody = $('#edBody').contains(window.getSelection()?.anchorNode);
+  for (const cmd of ['bold', 'italic', 'underline']) {
+    $(`.tb[data-cmd="${cmd}"]`).classList.toggle('on', inBody && document.queryCommandState(cmd));
+  }
 }
 
 // "Uncheck all" shows only while the note has a checked checklist item.
@@ -730,8 +737,13 @@ function syncReminderControls() {
   $('#rmMonthDay').hidden = freq !== 'monthly' && freq !== 'yearly';
   $('#rmMonth').hidden = freq !== 'yearly';
   $('#rmTime').disabled = $('#rmAllDay').checked;
-  const r = on ? readReminderUI(currentReminder()) : null;
-  $('#rmSummary').textContent = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
+  // The date picker's CLEAR leaves no date: nothing can be saved until one is picked.
+  const noDate = on && !$('#rmDate').value;
+  $('#rmSave').disabled = noDate;
+  $('#rmSummary').classList.toggle('error', noDate);
+  const r = on && !noDate ? readReminderUI(currentReminder()) : null;
+  const summary = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
+  $('#rmSummary').textContent = noDate ? 'Pick a date to save the reminder.' : summary;
 }
 
 // ---------- notifications ----------
@@ -944,6 +956,7 @@ async function runUpdateInstall() {
 }
 
 function openSettings() {
+  closeDrawer(); // so closing settings returns to the list, not the menu
   const c = syncConfig;
   $('#updateSection').hidden = !canUpdate();
   $('#syncProvider').value = c.provider || '';
@@ -985,6 +998,15 @@ async function emptyTrash() {
 }
 
 // ---------- drawer and theme ----------
+
+// Switch the main list: notes, reminders, archive or trash.
+function showView(key) {
+  view = key === 'reminders' ? 'notes' : key;
+  filter = key === 'reminders' ? 'reminders' : 'all';
+  selected.clear();
+  closeDrawer();
+  renderAll();
+}
 
 function openDrawer() {
   $('#drawer').classList.add('open');
@@ -1165,7 +1187,7 @@ async function initNative() {
   });
   APP()?.addListener('backButton', () => {
     if (selected.size) return clearSelection();
-    // Top layer first: the newest dialog, then the drawer, then leave the app.
+    // Top layer first: the newest dialog, then the drawer, then back to Notes, then leave the app.
     const top = openDialogs[openDialogs.length - 1];
     if (top) {
       if (top.id === 'confirm') top.close('no'); // Back cancels a confirm, never confirms it
@@ -1173,6 +1195,7 @@ async function initNative() {
       return;
     }
     if ($('#drawer').classList.contains('open')) return closeDrawer();
+    if (view !== 'notes' || filter !== 'all') return showView('notes');
     APP().exitApp();
   });
   scheduleNativeReminders();
@@ -1183,14 +1206,7 @@ async function initNative() {
 
 function wire() {
   document.querySelectorAll('.drawer-nav .nav-item').forEach((b) => {
-    b.addEventListener('click', () => {
-      const key = b.dataset.key;
-      view = key === 'reminders' ? 'notes' : key;
-      filter = key === 'reminders' ? 'reminders' : 'all';
-      selected.clear();
-      closeDrawer();
-      renderAll();
-    });
+    b.addEventListener('click', () => showView(b.dataset.key));
   });
   $('#menuBtn').addEventListener('click', openDrawer);
   // Swipe right from the left edge opens the menu. The start must be within 40px of the edge.
@@ -1351,6 +1367,11 @@ function wire() {
   });
   $('#edTitle').addEventListener('input', commitSoon);
   $('#edTitle').addEventListener('change', commitEditor);
+  $('#edTitle').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    focusBodyEnd($('#edBody'));
+  });
   $('#edBody').addEventListener('input', commitSoon);
   bindEditor($('#edBody'), commitSoon);
 
@@ -1367,10 +1388,14 @@ function wire() {
     b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
     b.addEventListener('click', () => {
       $('#edBody').focus();
+      if (!b.dataset.cmd.startsWith('insert')) breakWordAtCaret($('#edBody'));
       document.execCommand(b.dataset.cmd);
+      syncStyleButtons();
       commitSoon();
     });
   });
+  document.addEventListener('selectionchange', () => { if ($('#editor').open) syncStyleButtons(); });
+  $('#edBody').addEventListener('input', syncStyleButtons);
   $('#tbCheck').addEventListener('mousedown', (e) => e.preventDefault());
   $('#tbCheck').addEventListener('click', () => {
     toggleChecklist($('#edBody'));
@@ -1378,6 +1403,8 @@ function wire() {
     commitSoon();
   });
 
+  // "Every 0" becomes 1. Added first, so the preview below reads the corrected number.
+  $('#rmInterval').addEventListener('change', (e) => { e.target.value = clampInt(e.target.value, 1, 99, 1); });
   ['#rmOn', '#rmDate', '#rmTime', '#rmAllDay', '#rmFreq', '#rmInterval', '#rmMonthDayInput', '#rmMonth']
     .forEach((sel) => $(sel).addEventListener('change', () => { syncReminderControls(); commitEditor(); }));
 

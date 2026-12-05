@@ -49,6 +49,78 @@ export function plainPreview(html) {
   return doc.body.textContent.replaceAll(ZWSP, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const STYLE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u' };
+
+// The note as card preview lines: { box, checked, marker, parts: [{ text, b, i, u }] }.
+// Plain data, so the card is built from text only and stored HTML is never injected.
+// Search and notifications keep using plainPreview.
+export function previewLines(root) {
+  const lines = [];
+  let line = null;  // the line being collected
+  let marker = '';  // list marker waiting for the first line of its item
+  const open = (extra) => {
+    line = { box: false, checked: false, marker, parts: [], ...extra };
+    marker = '';
+  };
+  const flush = () => {
+    if (line) lines.push(line);
+    line = null;
+  };
+  const walk = (node, styles, inBox) => {
+    if (node.nodeType === 3) {
+      const text = node.textContent.replaceAll(ZWSP, '');
+      if (!text) return;
+      if (!line) open();
+      line.parts.push({ text, ...styles });
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.nodeName;
+    const walkAll = (parent, box = inBox) => { for (const child of parent.childNodes) walk(child, styles, box); };
+    if (tag === 'BR') {
+      if (inBox) return;
+      if (!line) open();
+      flush();
+    } else if (node.classList.contains('checkline')) {
+      flush();
+      open({ box: true, checked: node.classList.contains('checked'), marker: '' });
+      walkAll([...node.childNodes].find((c) => c.classList?.contains('check-text')) ?? node, true);
+      flush();
+    } else if (tag === 'UL' || tag === 'OL') {
+      flush();
+      let count = 0;
+      for (const child of node.childNodes) {
+        if (child.nodeName !== 'LI') {
+          walk(child, styles, inBox);
+          continue;
+        }
+        flush();
+        count += 1;
+        marker = tag === 'OL' ? `${count}. ` : '• ';
+        walkAll(child);
+        if (marker) open(); // an empty item still shows its marker
+        flush();
+      }
+      flush();
+    } else if (tag === 'DIV' || tag === 'P' || tag === 'LI') {
+      flush();
+      walkAll(node);
+      flush();
+    } else {
+      const style = STYLE_TAGS[tag];
+      const inner = style ? { ...styles, [style]: true } : styles;
+      for (const child of node.childNodes) walk(child, inner, inBox);
+    }
+  };
+  for (const node of root.childNodes) walk(node, {}, false);
+  flush();
+  // At most one blank line in a row, and none at the start or the end.
+  const blank = (l) => !l.box && !l.marker && !l.parts.some((p) => p.text.trim());
+  const kept = lines.filter((l, i) => !blank(l) || (i > 0 && !blank(lines[i - 1])));
+  while (kept.length && blank(kept[kept.length - 1])) kept.pop();
+  return kept.map((l) => (blank(l) ? { ...l, parts: [] } : l));
+}
+
 export function makeCheckline(text = '', checked = false) {
   const line = document.createElement('div');
   line.className = 'checkline' + (checked ? ' checked' : '');
@@ -235,6 +307,74 @@ function caretInText(editor) {
   return !!text && editor.contains(text);
 }
 
+// Soft keyboards such as HeliBoard keep the word before the caret open and later write it again
+// in one piece, in whatever style is on by then. So a style button tapped right after a word
+// would restyle the whole word. An invisible ZWSP after the word closes it first.
+let wordBreak = null; // { node, offset }: the caret just after that ZWSP, until the next edit
+
+export function endsInWord(text) {
+  return /[\p{L}\p{M}\p{N}'\u2019_-]$/u.test(text || '');
+}
+
+export function breakWordAtCaret(editor) {
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || !sel.isCollapsed || !editor.contains(sel.anchorNode)) return;
+  let node = sel.anchorNode;
+  let offset = sel.anchorOffset;
+  // The caret can sit between elements: look at the end of what is just before it.
+  if (node.nodeType !== Node.TEXT_NODE) {
+    node = node.childNodes[offset - 1];
+    while (node?.lastChild) node = node.lastChild;
+    offset = node?.length;
+  }
+  if (node?.nodeType !== Node.TEXT_NODE || !endsInWord(node.data.slice(0, offset))) return;
+  node.insertData(offset, ZWSP);
+  sel.collapse(node, offset + 1);
+  wordBreak = { node, offset: offset + 1 };
+}
+
+// Enter in the title: the caret goes to the end of the note, or of the last unticked item.
+export function focusBodyEnd(editor) {
+  editor.focus();
+  const open = [...editor.querySelectorAll('.checkline:not(.checked) > .check-text')];
+  let target = open[open.length - 1];
+  if (!target) {
+    target = editor;
+    while (['DIV', 'P', 'UL', 'OL', 'LI'].includes(target.lastChild?.nodeName)) target = target.lastChild;
+    target = lineHost(target, true);
+  }
+  placeCaret(target, true);
+}
+
+// A collapsed caret that sits after a trailing placeholder (or word break), with nothing visible after it, moves
+// to the end of the visible text (before the placeholder). Only the caret moves, never the text.
+// After the move the text before the caret no longer ends in a placeholder, so no loop.
+function fixCaretBeforePlaceholder(editor) {
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || !sel.isCollapsed || !sel.anchorNode) return;
+  const node = sel.anchorNode;
+  if (node === wordBreak?.node && sel.anchorOffset === wordBreak.offset) return; // meant to be there
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const text = el?.closest('.check-text');
+  if (!text || !editor.contains(text)) {
+    // Outside checklists, only a word break is stepped over: erasing back to it leaves the caret there.
+    const at = sel.anchorOffset;
+    if (node.nodeType === Node.TEXT_NODE && editor.contains(node) && at === node.length
+      && node.data[at - 1] === ZWSP && endsInWord(node.data.slice(0, at - 1))) sel.collapse(node, at - 1);
+    return;
+  }
+  const head = document.createRange();
+  head.setStart(text, 0);
+  head.setEnd(node, sel.anchorOffset);
+  const headText = head.toString();
+  if (!headText.endsWith(ZWSP) || isBlankLine(headText)) return;
+  const tail = document.createRange();
+  tail.setStart(node, sel.anchorOffset);
+  tail.setEnd(text, text.childNodes.length);
+  if (tail.toString().replaceAll(ZWSP, '') !== '') return;
+  placeCaret(text, true);
+}
+
 const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
 
 // Backspace at the start of a checklist line, done by hand instead of by the browser.
@@ -273,6 +413,63 @@ function handleBackspace(editor, onChange) {
   // 'none' keeps the text and leaves the line as it is: the key is still consumed.
   if (action !== 'none') onChange();
   return true;
+}
+
+// Soft keyboards such as HeliBoard send no Backspace key: they delete the text before the caret
+// themselves. beforeinput then shows a selection, and cancelling it does not stop the deletion.
+// Returns the line that has to be tidied up after such a deletion, or null.
+//   crosses: the deletion starts above the line, so it takes the line break
+//   otherwise it takes only invisible placeholders at the start of the line
+function keyboardDeletion(editor) {
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const end = range.endContainer;
+  const line = (end.nodeType === Node.ELEMENT_NODE ? end : end.parentElement)?.closest('.checkline');
+  const text = line?.querySelector(':scope > .check-text');
+  if (!text || !editor.contains(line)) return null;
+  const crosses = !line.contains(range.startContainer);
+  const invisible = range.toString().replaceAll(ZWSP, '') === '';
+  if (crosses) return invisible || isBlankLine(text.textContent) ? { line, crosses } : null;
+  if (!invisible || !text.contains(end)) return null;
+  const before = document.createRange();
+  before.setStart(text, 0);
+  before.setEnd(end, range.endOffset);
+  return before.toString().replaceAll(ZWSP, '') === '' ? { line, crosses } : null;
+}
+
+// Finish what the keyboard's deletion meant. A lost line break leaves an empty row behind (the
+// browser moves any text up but keeps the checkbox): remove it. A deleted placeholder changes
+// nothing on screen: do the Backspace by hand.
+function finishDeletion(editor, { line, crosses }, onChange) {
+  const text = line.querySelector(':scope > .check-text');
+  if (!line.isConnected || !text) return;
+  const above = neighbour(line, -1);
+  if (!crosses || !above || !isBlankLine(text.textContent)) {
+    placeCaret(text);
+    handleBackspace(editor, onChange);
+    return;
+  }
+  const sel = window.getSelection();
+  const caretWasHere = line.contains(sel.anchorNode);
+  line.remove();
+  // The browser can carry the placeholder up in a span of its own. Drop it.
+  for (const span of above.querySelectorAll('.check-text > span:not([class])')) {
+    if (span.textContent.replaceAll(ZWSP, '') === '' && !span.contains(sel.anchorNode)) span.remove();
+  }
+  // The browser can also leave the caret after a placeholder, where the next Backspace would
+  // delete only that. With no visible text after the caret, move it to the end of the text.
+  if (caretWasHere || (above.contains(sel.anchorNode) && !hasTextAfter(above, sel))) {
+    placeCaret(lineHost(above, true), true);
+  }
+  onChange();
+}
+
+function hasTextAfter(el, sel) {
+  const after = document.createRange();
+  after.selectNodeContents(el);
+  after.setStart(sel.anchorNode, sel.anchorOffset);
+  return after.toString().replaceAll(ZWSP, '') !== '';
 }
 
 const INLINE_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'SPAN']);
@@ -421,22 +618,41 @@ export function bindEditor(editor, onChange) {
   editor.addEventListener('pointercancel', endDrag);
   editor.addEventListener('lostpointercapture', endDrag);
 
-  // Backspace at the start of a checklist line is handled here. Android keyboards often send
-  // only beforeinput, so both events are covered. A composing word is left to the keyboard.
+  // Backspace at the start of a checklist line is handled here: by hand when a key or a
+  // collapsed beforeinput arrives, and after the fact when the keyboard deletes by itself.
+  // A composing word is left to the keyboard.
   const backspace = (e) => {
     if (!e.isComposing && handleBackspace(editor, onChange)) e.preventDefault();
   };
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Backspace') backspace(e);
   });
+  let deletion = null;
   editor.addEventListener('beforeinput', (e) => {
-    if (BACKWARD_DELETES.has(e.inputType)) backspace(e);
+    deletion = null;
+    if (!BACKWARD_DELETES.has(e.inputType)) return;
+    deletion = keyboardDeletion(editor);
+    backspace(e);
   });
   // Safety net: after any other edit, no line may lose its box, text part or handle.
   // If the browser moved the caret out of a line's text, put it at the end of the repaired line.
-  editor.addEventListener('input', () => {
+  editor.addEventListener('input', (e) => {
+    wordBreak = null;
     const fixed = repairChecklines(editor);
     if (fixed && !caretInText(editor)) placeCaret(lineHost(fixed, true), true);
+    // Wait for the browser to finish its own deletion before changing the lines.
+    const pending = deletion;
+    deletion = null;
+    if (pending && BACKWARD_DELETES.has(e.inputType)) setTimeout(finishDeletion, 0, editor, pending, onChange);
+  });
+  // A tap at the end of a row can leave the caret after the placeholder, where Backspace would
+  // delete only that. Move it before the placeholder. Typing never triggers this: the caret is
+  // then before the placeholder already. Composition is left alone.
+  let composing = false;
+  editor.addEventListener('compositionstart', () => { composing = true; });
+  editor.addEventListener('compositionend', () => { composing = false; });
+  document.addEventListener('selectionchange', () => {
+    if (!composing) fixCaretBeforePlaceholder(editor);
   });
 
   editor.addEventListener('keydown', (e) => {
