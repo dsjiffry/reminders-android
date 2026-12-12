@@ -9,7 +9,8 @@ import {
 import {
   clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone,
   noteIdFromLink, linkAction, isStaleEditorClose, keepOpenNote, editorAfterSync,
-  hasPendingClose, syncMayStart, createDialogStack,
+  hasPendingClose, syncMayStart, createDialogStack, closesPrompts, noteAfterConfirm, trashedByIds,
+  noteForNotification, editorNeedsRefill, keptNotice,
 } from './ui-logic.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
@@ -38,7 +39,7 @@ let editingId = null;
 let editingIsNew = false;
 let lastFingerprint = '';
 let editorNote = null;                 // the note object the editor was built from and saves into
-let editorStartFp = '';                // what that note looked like when the editor was built (see editorAfterSync)
+let editorStart = null;                // what that note looked like when the editor was built: see startOfEditing
 let syncPassword = '';                 // kept in memory only
 let syncConfig = loadSyncConfig();
 let selectedWeekdays = new Set([1]);
@@ -58,6 +59,10 @@ const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
 // U+200B only marks a word break (breakWordAtCaret), so a body that differs only by it is not an edit.
 const fingerprint = (n) => JSON.stringify([n.title, (n.body || '').replaceAll(ZWSP, ''), n.reminders, n.color, n.pinned, n.archived, n.trashed]);
 const cur = () => (editingId ? data.notes[editingId] : null);
+// What a note looked like when the editor was built, all of it (editorAfterSync), and in two parts (keptNotice), so that
+// afterwards "what did this session change" can be answered: the text and settings, and the reminders.
+const startOfEditing = (n) => ({ all: fingerprint(n), text: fingerprint({ ...n, reminders: [] }), reminders: JSON.stringify(remindersOf(n)) });
+const editedSince = (n) => ({ text: fingerprint({ ...n, reminders: [] }) !== editorStart.text, reminders: JSON.stringify(remindersOf(n)) !== editorStart.reminders });
 
 // Track open dialogs in the order they were opened, so Back closes the one on top.
 // A dialog is listed once however often it is reopened, and its close listener is added once and stays: a close
@@ -155,22 +160,49 @@ async function deleteSelected() {
 
 // A message across the bottom with an Undo button. Only the latest change can be undone.
 function showUndo(message, undo) {
-  document.querySelector('.toast.snack')?.remove();
-  const bar = el('div', 'toast snack');
+  document.querySelector('.toast.snack.undo')?.remove(); // another notice is left alone
+  const bar = el('div', 'toast snack undo');
   bar.setAttribute('role', 'status');
-  const timer = setTimeout(() => bar.remove(), UNDO_MS);
-  bar.append(el('span', '', message), button('Undo', () => { clearTimeout(timer); bar.remove(); undo(); }));
+  const timer = setTimeout(() => removeUndo(bar), UNDO_MS);
+  bar.append(el('span', '', message), button('Undo', () => { clearTimeout(timer); removeUndo(bar); undo(); }));
   document.body.append(bar);
+  stackNotices();
 }
 
-// The same message with no button, for something that happened without the user asking for it.
+function removeUndo(bar) {
+  bar.remove();
+  stackNotices();
+}
+
+// A notice in the page sits above the Undo message while one is up, and drops back down when it goes, so neither hides the
+// other. Only notices in the page itself: one inside an open dialog is covered by the dialog, not by the Undo message.
+function stackNotices() {
+  const undoUp = !!document.body.querySelector(':scope > .toast.snack.undo');
+  for (const n of document.body.querySelectorAll(':scope > .toast.snack.notice')) n.classList.toggle('stacked', undoUp);
+}
+
+// The same message with no button, for something that happened without the user asking for it. It never removes an Undo
+// message (that change could not be taken back any more): the notice is shown above it. While a dialog is open the page
+// behind it is covered, so the notice is shown inside that dialog, and it goes when that dialog closes.
+let hideNotice = null; // takes the notice on screen away, with its timer and its dialog listener
+
 function showNotice(message) {
-  document.querySelector('.toast.snack')?.remove();
-  const bar = el('div', 'toast snack');
+  hideNotice?.();
+  const host = openDialogs.top() || document.body;
+  const stacked = host === document.body && document.querySelector('.toast.snack.undo');
+  const bar = el('div', `toast snack notice${stacked ? ' stacked' : ''}`);
   bar.setAttribute('role', 'status');
-  setTimeout(() => bar.remove(), UNDO_MS);
   bar.append(el('span', '', message));
-  document.body.append(bar);
+  host.append(bar);
+  const hide = () => {
+    clearTimeout(timer);
+    host.removeEventListener('close', hide);
+    bar.remove();
+    if (hideNotice === hide) hideNotice = null;
+  };
+  const timer = setTimeout(hide, UNDO_MS);
+  if (host !== document.body) host.addEventListener('close', hide, { once: true });
+  hideNotice = hide;
 }
 
 // Offer to take a change back. Each item is { id, was, stamp }: the note as it was before, and the
@@ -229,6 +261,9 @@ function scheduleWidgetPush() {
 async function applyWidgetToggles() {
   const pending = await takePendingToggles();
   if (!pending.length) return false;
+  // Whatever was typed in the open note goes into the note first, so the tick is applied on top of it and both survive.
+  if (editingId && pending.some((t) => t.noteId === editingId)) commitEditor();
+  const changed = new Set();
   for (const { noteId, idx } of pending) {
     const n = data.notes[noteId];
     if (!n || n.deletedAt) continue;
@@ -238,8 +273,11 @@ async function applyWidgetToggles() {
     line.classList.toggle('checked');
     n.body = sanitizeHtml(doc.body.innerHTML);
     touch(n);
+    changed.add(noteId);
   }
   saveLocal(data);
+  // The editor still shows the text from before the tick, and its next save would write that text over it.
+  if (editorNeedsRefill(changed, editingId)) fillEditor(cur());
   return true;
 }
 
@@ -443,7 +481,10 @@ function cardEl(n) {
       button('Restore', () => { n.trashed = false; touch(n); save(); renderAll(); }),
       button('Delete forever', async () => {
         if (!(await askConfirm('Delete forever?', 'This note is removed from this device and from synced copies.', 'Delete forever'))) return;
-        purge(n); save(); renderAll();
+        // Look the note up again: a sync may have replaced it, or brought it back from the trash, while the dialog was open.
+        const live = trashedByIds([n.id], data.notes);
+        if (!live.length) return;
+        live.forEach(purge); save(); renderAll();
       }, 'btn danger'),
     );
     card.append(actions);
@@ -513,13 +554,16 @@ function cardEl(n) {
       if (n.pinned || Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) { slideTo(0); return; }
       clearTimeout(pressTimer);
       const dir = Math.sign(dx);
+      const archiving = !n.archived;
       card.style.transition = 'transform 200ms ease, opacity 200ms ease';
       card.style.transform = `translateX(${dir * card.offsetWidth}px)`;
       card.style.opacity = '0';
       setTimeout(() => {
-        if (!n.archived) { archiveNotes([n]); return; }
-        n.archived = false;
-        touch(n);
+        const live = data.notes[n.id]; // look it up again: a sync may have replaced the note in these 200 ms
+        if (!live || live.deletedAt || live.trashed || live.archived === archiving) { renderAll(); return; }
+        if (archiving) { archiveNotes([live]); return; }
+        live.archived = false;
+        touch(live);
         save();
         renderAll();
       }, 200);
@@ -604,7 +648,7 @@ function showEditor(n, id, isNew) {
   editingId = id;
   editingIsNew = isNew;
   editorNote = n;
-  editorStartFp = fingerprint(n);
+  editorStart = startOfEditing(n);
   fillEditor(n);
   $('#editor').showModal();
   syncStyleButtons();
@@ -794,30 +838,46 @@ function reconcileEditorAfterSync() {
     stored,
     openedFp: fingerprint(editorNote),
     storedFp: stored ? fingerprint(stored) : '',
-    startFp: editorStartFp,
+    startFp: editorStart.all,
   });
   if (action === 'none') return;
+  const kept = edited ? keptNotice(editedSince(editorNote)) : ''; // read before editorNote is replaced
   if (action === 'close') {
     // Nothing is saved over it: forget the note first, so closing the editor does not commit.
     const gone = stored?.deletedAt ? 'deleted' : 'moved to the trash';
     editingId = null;
     editorNote = null;
+    // Only now: closing the picker moves focus off its field, which fires a change that would commit into the editor.
+    dismissEditorPrompts(); // the picker and a confirm were about the note as it was
     if ($('#editor').open) $('#editor').close();
     endEditorSession();
-    showNotice(`This note was ${gone} on another device.${edited ? ' Your changes are kept as a copy.' : ''}`);
+    showNotice(`This note was ${gone} on another device.${kept ? ` ${kept}` : ''}`);
     return;
   }
   editorNote = stored; // from here on the editor saves into the note that is stored
   if (action === 'adopt') {
     // Same content: leave the text and caret alone. Rebuild what is bound to the old object, and take a new baseline.
     lastFingerprint = fingerprint({ ...stored, title: $('#edTitle').value, body: sanitizeHtml($('#edBody').innerHTML) });
-    editorStartFp = fingerprint(stored);
+    editorStart = startOfEditing(stored);
     renderEditorMeta(stored);
     return;
   }
-  editorStartFp = fingerprint(stored);
+  editorStart = startOfEditing(stored);
   fillEditor(stored);
-  $('#saved').textContent = edited ? 'Changed on another device. Your changes are kept as a copy.' : 'Updated from another device.';
+  // Only now the editor shows the stored copy: closing the picker fires a change on its field, and that must not commit
+  // the old text into the new copy.
+  if (closesPrompts(action)) dismissEditorPrompts(); // the picker and a confirm were about the note as it was
+  $('#saved').textContent = edited ? `Changed on another device.${kept ? ` ${kept}` : ''}` : 'Updated from another device.';
+}
+
+// Close what is open over the editor and belongs to the note it shows: the reminder picker and a delete confirm. Nothing is
+// applied (the picker applies only on Save, and the confirm is answered "no"), so no reminder is half made and nothing
+// is deleted. Both dialogs leave the dialog stack when their close events arrive (createDialogStack), and Back skips them
+// until then.
+function dismissEditorPrompts() {
+  if ($('#rmDialog').open) $('#rmDialog').close();
+  if ($('#confirm').open) $('#confirm').close('no');
+  rmIndex = -1;
 }
 
 // ---------- reminder controls inside the editor ----------
@@ -1175,7 +1235,8 @@ async function emptyTrash() {
   const ok = await askConfirm('Empty trash?',
     `${list.length} ${list.length === 1 ? 'note' : 'notes'} will be permanently deleted. This also removes ${list.length === 1 ? 'it' : 'them'} from synced copies.`, 'Empty trash');
   if (!ok) return;
-  list.forEach(purge);
+  // The same notes, looked up again: a sync may have replaced them, or restored one, while the dialog was open.
+  trashedByIds(list.map((n) => n.id), data.notes).forEach(purge);
   save();
   renderAll();
 }
@@ -1334,17 +1395,29 @@ function createChannels() {
 
 // reminders://note/<id> (sent by the home-screen widget) opens that note in the editor.
 function openNoteFromUrl(url) {
-  const id = noteIdFromLink(url, data.notes); // null for a note deleted or trashed since the widget last updated
+  openNoteFromOutside(noteIdFromLink(url, data.notes)); // null for a note deleted or trashed since the widget last updated
+}
+
+// Open a note that something outside the app asked for (a widget link, a notification tap), whatever the editor is doing.
+function openNoteFromOutside(id) {
   const action = linkAction(id, $('#editor').open, editingId);
   if (action === 'ignore' || action === 'keep') return; // 'keep': a cold start delivers the same link twice
   if (action !== 'switch') return openEditor(id);
   syncHolds++; // a sync starting between the two notes could pull a newer copy of the second one past the editor
   try {
+    dismissEditorPrompts(); // a picker or confirm over this note must not stay open over the next one
     closeEditorNow(); // saves the open note, so nothing typed is lost
     openEditor(id);
   } finally {
     syncHolds--;
   }
+}
+
+// A tap on a reminder notification. The notification can outlive its note, so a trashed or deleted one is not opened.
+function openNoteFromNotification(extra) {
+  const { id, notice } = noteForNotification(extra, data.notes);
+  if (notice) return showNotice(notice);
+  openNoteFromOutside(id || null);
 }
 
 async function initNative() {
@@ -1368,10 +1441,7 @@ async function initNative() {
 
   await createChannels(); // before any reminder is scheduled on a channel
   LN()?.requestPermissions?.();
-  LN()?.addListener('localNotificationActionPerformed', (e) => {
-    const id = e.notification.extra?.noteId;
-    if (id && data.notes[id] && !data.notes[id].deletedAt) openEditor(id);
-  });
+  LN()?.addListener('localNotificationActionPerformed', (e) => openNoteFromNotification(e.notification?.extra));
   APP()?.addListener('backButton', () => {
     if (selected.size) return clearSelection();
     // Top layer first: the newest dialog, then the drawer, then back to Notes, then leave the app.
@@ -1551,9 +1621,13 @@ function wire() {
     offerArchiveUndo(items);
   });
   $('#edTrash').addEventListener('click', async () => {
-    const n = cur(); if (!n) return;
+    const id = editingId;
+    if (!cur()) return;
     const ok = await askConfirm('Delete note?', 'This note moves to the trash. You can restore it from there.', 'Delete');
-    if (!ok || !cur()) return;
+    // The note as it is now: a sync may have stored another copy of it while the dialog was open, and trashing the
+    // copy the dialog was opened for would change nothing.
+    const n = noteAfterConfirm(ok, id, editingId, data.notes);
+    if (!n) return;
     n.trashed = true; commitEditor(); $('#editor').close();
   });
   $('#rmChip').addEventListener('click', () => openReminderDialog(-1));
@@ -1604,7 +1678,12 @@ function wire() {
   // "Every 0" becomes 1. Added first, so the preview below reads the corrected number.
   $('#rmInterval').addEventListener('change', (e) => { e.target.value = clampInt(e.target.value, 1, 99, 1); });
   ['#rmOn', '#rmDate', '#rmTime', '#rmAllDay', '#rmFreq', '#rmInterval', '#rmMonthDayInput', '#rmMonth']
-    .forEach((sel) => $(sel).addEventListener('change', () => { syncReminderControls(); commitEditor(); }));
+    .forEach((sel) => $(sel).addEventListener('change', () => {
+      // Closing the picker moves focus off its field, which fires this change: with the picker closed there is nothing to apply.
+      if (!$('#rmDialog').open) return;
+      syncReminderControls();
+      commitEditor();
+    }));
 
   // Settings
   $('#settingsBtn').addEventListener('click', openSettings);

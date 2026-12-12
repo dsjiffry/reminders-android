@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone,
   noteIdFromLink, linkAction, isStaleEditorClose, keepOpenNote, editorAfterSync,
-  hasPendingClose, syncMayStart, createDialogStack,
+  hasPendingClose, syncMayStart, createDialogStack, closesPrompts, noteAfterConfirm, trashedByIds,
+  noteForNotification, editorNeedsRefill, keptNotice,
 } from '../js/ui-logic.js';
 import { previewLines, endsInWord } from '../js/editor.js';
 import { mergeData, bumpVV } from '../js/model.js';
@@ -701,4 +702,189 @@ test('(d) opening and closing without edits is not an edit, with a sync that bri
   m.done();
   assert.deepEqual(m.data.notes.a.vv, { seed: 1 });
   assert.equal(m.data.notes.a.updatedAt, 'T1');
+});
+
+// ---------- a delete confirm or the reminder picker is open while a sync stores another copy of the note ----------
+
+// The "Delete" button of the editor on plain objects. `old` is the code before: the note is read before the dialog and
+// that object is trashed after it. `fixed` looks the note up again once the dialog is answered (noteAfterConfirm).
+function deleteFromEditor(data, id, { fixed, syncDuringDialog }) {
+  const st = { editingId: id, open: true };
+  const n = data.notes[id];                      // read before askConfirm
+  syncDuringDialog(data, st);                    // the sync returns while the confirm is open; the user then answers "yes"
+  const target = fixed ? noteAfterConfirm(true, id, st.editingId, data.notes) : n;
+  if (!target) return st;
+  target.trashed = true;                         // commitEditor saves into the stored note, then the editor closes
+  st.open = false;
+  return st;
+}
+const replaceBySync = (data) => { data.notes.a = { ...data.notes.a, vv: { seed: 1, other: 1 }, updatedAt: 'T2' }; }; // an equal copy with newer history
+
+test('Delete confirmed after a sync stored another copy of the note trashes the stored copy', () => {
+  const data = withNotes(alphaLocal(), bravo());
+  const st = deleteFromEditor(data, 'a', { fixed: true, syncDuringDialog: replaceBySync });
+  assert.equal(data.notes.a.trashed, true);
+  assert.equal(st.open, false);
+});
+
+test('the same sequence with the note read before the dialog trashes a note nobody sees (the bug)', () => {
+  const data = withNotes(alphaLocal(), bravo());
+  const st = deleteFromEditor(data, 'a', { fixed: false, syncDuringDialog: replaceBySync });
+  assert.equal(data.notes.a.trashed, false, 'the stored note was not trashed');
+  assert.equal(st.open, false, 'and the editor closed as if it had been');
+});
+
+test('a confirm is only acted on for the note it was opened for, and only while that note is alive', () => {
+  const notes = { a: alphaLocal(), b: bravo(), t: { ...bravo(), id: 't', trashed: true }, d: { ...bravo(), id: 'd', deletedAt: 'T3' } };
+  assert.equal(noteAfterConfirm(true, 'a', 'a', notes), notes.a);
+  assert.equal(noteAfterConfirm(false, 'a', 'a', notes), null, 'answered no');
+  assert.equal(noteAfterConfirm(true, 'a', 'b', notes), null, 'another note is open now');
+  assert.equal(noteAfterConfirm(true, 'a', null, notes), null, 'the editor closed');
+  assert.equal(noteAfterConfirm(true, null, null, notes), null);
+  assert.equal(noteAfterConfirm(true, 't', 't', notes), null, 'already in the trash');
+  assert.equal(noteAfterConfirm(true, 'd', 'd', notes), null, 'deleted on another device');
+  assert.equal(noteAfterConfirm(true, 'gone', 'gone', notes), null, 'not there any more');
+  assert.equal(noteAfterConfirm(true, 'toString', 'toString', notes), null, 'not a note id');
+});
+
+test('delete forever and empty trash act on the notes as they are after the dialog, not on the objects read before it', () => {
+  const t1 = { ...bravo(), id: 't1', trashed: true };
+  const t2 = { ...bravo(), id: 't2', trashed: true };
+  const t3 = { ...bravo(), id: 't3', trashed: true };
+  const notes = { t1, t2, t3 };
+  const ids = ['t1', 't2', 't3'];
+  notes.t1 = { ...t1, vv: { x: 1 } };            // a sync replaced the object
+  notes.t2 = { ...t2, trashed: false };          // another device restored it
+  notes.t3 = { ...t3, deletedAt: 'T9' };         // another device deleted it already
+  assert.deepEqual(trashedByIds(ids, notes), [notes.t1]);
+  assert.deepEqual(trashedByIds(['nope', 'toString'], notes), []);
+});
+
+// The reminder picker edits "reminder number rmIndex" of the note's list (applyReminderDialog).
+const savePicker = (note, rmIndex, change) => {
+  const list = note.reminders.slice();
+  if (rmIndex >= 0) list[rmIndex] = { ...list[rmIndex], ...change }; else list.push(change);
+  note.reminders = list;
+};
+const reminder = (id, date) => ({ id, date, time: '09:00', repeat: { freq: 'none' }, doneThrough: null });
+
+test('the picker closes when a sync reloads or closes the note, and stays for the other results', () => {
+  assert.equal(closesPrompts('reload'), true);
+  assert.equal(closesPrompts('close'), true);
+  assert.equal(closesPrompts('adopt'), false, 'same content: the picker still means what it meant');
+  assert.equal(closesPrompts('none'), false);
+});
+
+test('a picker open on the first reminder, after a reload that put another reminder first, would change the wrong one (the bug)', () => {
+  const local = { ...alphaLocal(), reminders: [reminder('r1', '2030-01-05')] };
+  const remote = alphaFromRepo({ reminders: [reminder('rx', '2030-01-03'), reminder('r1', '2030-01-05')] });
+  const data = withNotes(local, bravo());
+  const m = editorModel(data, 'a');
+  const rmIndex = 0;                              // the picker was opened on r1
+  const picker = { open: true };
+  const action = m.afterSync(mergeData(data, withNotes(remote, bravo())));
+  assert.equal(action, 'reload');
+  if (closesPrompts(action)) picker.open = false; // what the app does now
+  assert.equal(picker.open, false, 'the picker is closed, so Save cannot be pressed');
+  // Without that, Save would apply the picker to index 0 of the new list:
+  savePicker(m.data.notes.a, rmIndex, { date: '2031-02-02' });
+  assert.deepEqual(m.data.notes.a.reminders.map((r) => `${r.id}@${r.date}`), ['rx@2031-02-02', 'r1@2030-01-05'], 'rx got the date meant for r1');
+});
+
+test('dialogs closed by code leave the stack, and the editor opened for the next note is on top', () => {
+  const stack = createDialogStack();
+  const { make, flush } = fakeDialogs(stack);
+  const editor = make('editor'); const picker = make('rmDialog'); const confirm = make('confirm');
+  editor.showModal(); picker.showModal(); confirm.showModal();
+  // a link switches notes: picker and confirm are closed by code, then the editor is closed and opened again
+  picker.close(); confirm.close();
+  assert.equal(stack.top(), editor, 'Back finds the editor right away, the late close events are still to come');
+  editor.close(); editor.showModal();
+  flush();                                        // the queued close events: picker, confirm and the first opening of the editor
+  assert.equal(stack.size(), 1);
+  assert.equal(stack.top(), editor);
+  editor.close(); flush();
+  assert.equal(stack.size(), 0);
+});
+
+// ---------- a tap on a reminder notification ----------
+
+test('a notification tap opens a live note, and says why when it cannot', () => {
+  const notes = { a: alphaLocal(), t: { ...bravo(), id: 't', trashed: true }, d: { ...bravo(), id: 'd', deletedAt: 'T3' } };
+  assert.deepEqual(noteForNotification({ noteId: 'a' }, notes), { id: 'a' });
+  assert.deepEqual(noteForNotification({ noteId: 't' }, notes), { notice: 'That note is in the trash.' });
+  assert.deepEqual(noteForNotification({ noteId: 'd' }, notes), { notice: 'That note was deleted.' });
+  assert.deepEqual(noteForNotification({ noteId: 'gone' }, notes), { notice: 'That note was deleted.' });
+  assert.deepEqual(noteForNotification({ noteId: 'toString' }, notes), { notice: 'That note was deleted.' });
+  for (const none of [undefined, null, {}, { noteId: '' }, { noteId: 7 }]) assert.deepEqual(noteForNotification(none, notes), {}, JSON.stringify(none));
+});
+
+test('a notification for the note that is open does nothing, for another note it switches, like a link', () => {
+  const notes = { a: alphaLocal(), b: bravo() };
+  const action = (extra, open, editing) => { const { id } = noteForNotification(extra, notes); return linkAction(id || null, open, editing); };
+  assert.equal(action({ noteId: 'a' }, false, null), 'open');
+  assert.equal(action({ noteId: 'a' }, true, 'a'), 'keep');
+  assert.equal(action({ noteId: 'b' }, true, 'a'), 'switch', 'it was ignored before: openEditor returned early while a note was open');
+  assert.equal(action({ noteId: 'gone' }, true, 'a'), 'ignore');
+});
+
+// ---------- a tick made on the home-screen widget while the note is open ----------
+
+// The editor on plain strings: `body` is what it shows, `last` what it last saved or was filled with (lastFingerprint).
+function widgetModel(note, { refill }) {
+  const m = { note, body: note.body, last: note.body, editingId: note.id };
+  m.type = (t) => { m.body += t; };
+  m.commit = () => { if (m.body !== m.last) { m.note.body = m.body; m.last = m.body; } };   // commitEditor
+  m.tick = () => {                                 // applyWidgetToggles for this note
+    if (refill) m.commit();                        // the typing goes into the note first
+    m.note.body = m.note.body.replace('[ ]', '[x]');
+    if (refill && editorNeedsRefill(new Set([m.note.id]), m.editingId)) { m.body = m.note.body; m.last = m.body; }
+  };
+  return m;
+}
+
+test('a widget tick on the open note survives the next keystroke, and so does the typing before it', () => {
+  const m = widgetModel({ id: 'c', body: '[ ] milk' }, { refill: true });
+  m.type('!');                                     // typed, not yet saved
+  m.tick();
+  assert.equal(m.body, '[x] milk!', 'the editor shows both');
+  m.type('?'); m.commit();
+  assert.equal(m.note.body, '[x] milk!?');
+});
+
+test('the same tick without the refill is lost at the next keystroke (the bug)', () => {
+  const m = widgetModel({ id: 'c', body: '[ ] milk' }, { refill: false });
+  m.tick();
+  assert.equal(m.note.body, '[x] milk');
+  m.type('?'); m.commit();
+  assert.equal(m.note.body, '[ ] milk?', 'the editor text went over the tick');
+});
+
+test('the editor is refilled only when the tick was for the note it shows', () => {
+  assert.equal(editorNeedsRefill(new Set(['a']), 'a'), true);
+  assert.equal(editorNeedsRefill(new Set(['a']), 'b'), false);
+  assert.equal(editorNeedsRefill(new Set(), 'a'), false);
+  assert.equal(editorNeedsRefill(new Set(['a']), null), false, 'no editor session');
+});
+
+// ---------- what the sync notice says about the user's own changes ----------
+
+test('the notice does not claim a copy when only the reminders were changed', () => {
+  assert.equal(keptNotice({ text: true, reminders: false }), 'Your changes are kept as a copy.');
+  assert.equal(keptNotice({ text: false, reminders: true }), 'Your reminder changes were not kept.');
+  assert.equal(keptNotice({ text: true, reminders: true }), 'Your changes are kept as a copy, without the reminders.');
+  assert.equal(keptNotice({ text: false, reminders: false }), '');
+  assert.equal(/copy/.test(keptNotice({ text: false, reminders: true })), false);
+});
+
+test('mergeData keeps the text, colour and pin of this device\'s version as a conflict copy, but never its reminders', () => {
+  const local = { ...alphaLocal(), color: 'red', pinned: true, reminders: [reminder('r1', '2030-01-05')], vv: { seed: 1, me: 1 } };
+  const remote = alphaFromRepo();
+  const out = mergeData(withNotes(local, bravo()), withNotes(remote, bravo()));
+  const [copy] = liveCopies(out);
+  assert.equal(copy.body, 'alpha text');
+  assert.equal(copy.color, 'red');
+  assert.equal(copy.pinned, true);
+  assert.deepEqual(copy.reminders, [], 'so a reminder-only change is kept nowhere');
+  assert.equal(out.notes.a.body, 'REMOTE alpha text');
 });

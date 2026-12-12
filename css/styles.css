@@ -856,6 +856,10 @@ dialog[open] { animation: pop .14s ease-out; }
 }
 .toast.snack span { color: var(--text); font-size: 15px; }
 .toast.snack .btn { border: 0; background: none; color: var(--accent); font-weight: 600; }
+/* A notice that arrives while an Undo message is up sits above it, so neither hides the other. */
+.toast.snack.stacked { bottom: calc(160px + env(safe-area-inset-bottom)); }
+/* A notice has no button: taps pass through it to the editor's controls underneath, for the 7 s it is up. */
+.toast.snack.notice { pointer-events: none; }
 
 /* ---------- wide screens: drawer docked, two-column layout ---------- */
 @media (min-width: 1000px) {

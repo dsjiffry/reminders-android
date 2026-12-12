@@ -118,6 +118,29 @@ export function editorAfterSync({ opened, stored, openedFp, storedFp, startFp })
   return { action: openedFp === storedFp ? 'adopt' : 'reload', edited };
 }
 
+// A reminder picker or a delete confirm open over the editor was started from the note as the editor showed it (the picker
+// edits "reminder number n" of that note's list). When a sync reloads the note, or closes the editor because the note is
+// gone, that is no longer the note, so both are closed and nothing is applied. 'adopt' keeps the content as it was, so
+// what is open stays valid.
+export const closesPrompts = (action) => action === 'reload' || action === 'close';
+
+// The note a confirm dialog acts on once it is answered, or null. It was opened for note `id` (the one the editor
+// showed), and the object that note had then may be gone: a sync can store another copy under the same id while the
+// dialog is open, so the note is looked up again, and only acted on when the editor still shows it and it is still alive.
+export function noteAfterConfirm(ok, id, editingId, notes) {
+  if (!ok || !id || editingId !== id) return null;
+  const note = Object.prototype.hasOwnProperty.call(notes, id) ? notes[id] : null;
+  return note && !note.deletedAt && !note.trashed ? note : null;
+}
+
+// The notes in the trash that a "delete forever" confirm was about, looked up again by id once it is answered: a sync
+// can have replaced the objects, restored a note, or deleted it, while the dialog was open.
+export function trashedByIds(ids, notes) {
+  return ids
+    .map((id) => (Object.prototype.hasOwnProperty.call(notes, id) ? notes[id] : null))
+    .filter((n) => n && !n.deletedAt && n.trashed);
+}
+
 // ---------- closing the editor, syncing, and the stack of open dialogs ----------
 
 // True while an editor session is waiting to be finished: the editor dialog is already closed (Done or Back was
@@ -141,4 +164,34 @@ export function createDialogStack(isOpen = (d) => d.open) {
     top() { for (let i = list.length - 1; i >= 0; i--) if (isOpen(list[i])) return list[i]; return undefined; },
     size: () => list.length,
   };
+}
+
+// ---------- other ways into a note: notification tap, widget tick, sync notice ----------
+
+// The note a tap on a reminder notification opens. `extra` is what was attached when it was scheduled ({ noteId }).
+// Returns { id } to open it, { notice } when it cannot be opened (deleted, in the trash, or never existed), or {} when the
+// notification names no note (the test notification): then nothing happens, as before. A notification can outlive its note:
+// it stays in the shade after the note is trashed or deleted, here or on another device.
+export function noteForNotification(extra, notes) {
+  const id = extra && typeof extra.noteId === 'string' ? extra.noteId : '';
+  if (!id) return {};
+  const note = Object.prototype.hasOwnProperty.call(notes, id) ? notes[id] : null;
+  if (!note || note.deletedAt) return { notice: 'That note was deleted.' };
+  if (note.trashed) return { notice: 'That note is in the trash.' };
+  return { id };
+}
+
+// A widget tick changes the body of the notes in `changed` behind the editor's back. If the editor shows (or is still
+// finishing with) one of them, it must be refilled from the note: its next save would write its older text over the tick.
+export const editorNeedsRefill = (changed, editingId) => !!editingId && changed.has(editingId);
+
+// What the editor says about the user's own changes when another device's version of the note took over
+// (reload, or the note was deleted or trashed there). mergeData keeps this device's version as a "(conflict copy)" note,
+// but with no reminders: the text, colour, pin and archive state are kept, a change to the reminders is not kept anywhere.
+// `text` is true when anything but the reminders was changed in this editing session, `reminders` when they were.
+export function keptNotice({ text, reminders }) {
+  if (text && reminders) return 'Your changes are kept as a copy, without the reminders.';
+  if (text) return 'Your changes are kept as a copy.';
+  if (reminders) return 'Your reminder changes were not kept.';
+  return '';
 }
