@@ -6,7 +6,11 @@ import {
   sanitizeHtml, plainPreview, previewLines, bindEditor, toggleChecklist, repairChecklines,
   breakWordAtCaret, focusBodyEnd, toggleBodyLine,
 } from './editor.js';
-import { clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone } from './ui-logic.js';
+import {
+  clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone,
+  noteIdFromLink, linkAction, isStaleEditorClose, keepOpenNote, editorAfterSync,
+  hasPendingClose, syncMayStart, createDialogStack,
+} from './ui-logic.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -33,12 +37,15 @@ let query = '';
 let editingId = null;
 let editingIsNew = false;
 let lastFingerprint = '';
+let editorNote = null;                 // the note object the editor was built from and saves into
+let editorStartFp = '';                // what that note looked like when the editor was built (see editorAfterSync)
 let syncPassword = '';                 // kept in memory only
 let syncConfig = loadSyncConfig();
 let selectedWeekdays = new Set([1]);
 let syncPending = false;               // a save happened and a sync is due
 let syncRunning = false;
 let commitTimer = null;
+let syncHolds = 0;                     // above 0 while one note is swapped for another: no sync starts in between
 
 // ---------- small helpers ----------
 
@@ -53,15 +60,17 @@ const fingerprint = (n) => JSON.stringify([n.title, (n.body || '').replaceAll(ZW
 const cur = () => (editingId ? data.notes[editingId] : null);
 
 // Track open dialogs in the order they were opened, so Back closes the one on top.
-const openDialogs = [];
+// A dialog is listed once however often it is reopened, and its close listener is added once and stays: a close
+// event that arrives after the dialog was reopened (the editor switching notes) must not drop it from the list.
+const openDialogs = createDialogStack();
+const watchedDialogs = new WeakSet();
 const nativeShowModal = HTMLDialogElement.prototype.showModal;
 HTMLDialogElement.prototype.showModal = function showModalTracked() {
   nativeShowModal.call(this);
-  openDialogs.push(this);
-  this.addEventListener('close', () => {
-    const i = openDialogs.indexOf(this);
-    if (i >= 0) openDialogs.splice(i, 1);
-  }, { once: true });
+  openDialogs.opened(this);
+  if (watchedDialogs.has(this)) return;
+  watchedDialogs.add(this);
+  this.addEventListener('close', () => openDialogs.closeEvent(this));
 };
 const ZWSP = '​';
 const isBlank = (n) => !n.title.trim() && !plainPreview(n.body).replace(/[☐☑•\s]/g, '') && !remindersOf(n).length;
@@ -151,6 +160,16 @@ function showUndo(message, undo) {
   bar.setAttribute('role', 'status');
   const timer = setTimeout(() => bar.remove(), UNDO_MS);
   bar.append(el('span', '', message), button('Undo', () => { clearTimeout(timer); bar.remove(); undo(); }));
+  document.body.append(bar);
+}
+
+// The same message with no button, for something that happened without the user asking for it.
+function showNotice(message) {
+  document.querySelector('.toast.snack')?.remove();
+  const bar = el('div', 'toast snack');
+  bar.setAttribute('role', 'status');
+  setTimeout(() => bar.remove(), UNDO_MS);
+  bar.append(el('span', '', message));
   document.body.append(bar);
 }
 
@@ -569,8 +588,33 @@ function toggleDone(n, r) {
 function openEditor(id, isNew = false) {
   const n = data.notes[id];
   if (!n || $('#editor').open) return;
+  // Done or Back was pressed a moment ago and its close event has not arrived yet: finish that note first,
+  // or its last typing, an empty-note discard and its sync would be skipped when that event is ignored.
+  const finishing = hasPendingClose($('#editor').open, editingId);
+  if (finishing) syncHolds++;
+  try {
+    if (finishing) endEditorSession();
+    showEditor(n, id, isNew);
+  } finally {
+    if (finishing) syncHolds--;
+  }
+}
+
+function showEditor(n, id, isNew) {
   editingId = id;
   editingIsNew = isNew;
+  editorNote = n;
+  editorStartFp = fingerprint(n);
+  fillEditor(n);
+  $('#editor').showModal();
+  syncStyleButtons();
+  syncSystemBars(); // the editor is open now, so the note's colour can be read
+  // A new note is ready for typing. An existing one opens for reading, with the keyboard down.
+  if (isNew) $('#edTitle').focus();
+}
+
+// Put a note's text and settings into the editor.
+function fillEditor(n) {
   $('#edTitle').value = n.title || '';
   $('#edBody').innerHTML = sanitizeHtml(n.body);
   repairChecklines($('#edBody'));
@@ -579,11 +623,6 @@ function openEditor(id, isNew = false) {
   $('#saved').textContent = '';
   syncUncheckButton();
   renderEditorMeta(n);
-  $('#editor').showModal();
-  syncStyleButtons();
-  syncSystemBars(); // the editor is open now, so the note's colour can be read
-  // A new note is ready for typing. An existing one opens for reading, with the keyboard down.
-  if (isNew) $('#edTitle').focus();
 }
 
 function createNote(asList = false) {
@@ -709,6 +748,15 @@ function commitSoon() {
 }
 
 function onEditorClosed() {
+  // The close event comes in a later task than close(). If the editor was reopened since (a link opened
+  // another note), it belongs to the earlier opening: ending the new one here would stop its typing being saved.
+  if (isStaleEditorClose($('#editor').open)) return;
+  endEditorSession();
+}
+
+// Finish with the note the editor showed: save it, drop it if it is a new empty one, show the main screen.
+// Sync is not started while a note is being swapped for another (syncHolds); it runs when that one closes.
+function endEditorSession() {
   clearTimeout(commitTimer);
   const n = cur();
   if (n) {
@@ -721,9 +769,55 @@ function onEditorClosed() {
   }
   editingId = null;
   editingIsNew = false;
+  editorNote = null;
   renderAll();
   syncSystemBars(); // back to the app theme
   flushAutoSync(); // main screen is back: sync any save made in the editor
+}
+
+// Close the editor and finish with its note right now, for when another note opens in the same step.
+// (The dialog's own close event arrives later; onEditorClosed ignores it if the editor has reopened by then.)
+function closeEditorNow() {
+  $('#editor').close();
+  endEditorSession();
+}
+
+// A sync stored another copy of the note the editor shows (another device changed it). The editor must not keep
+// saving its text into the new copy: that would write old text over the other device's edit (see editorAfterSync).
+// Called synchronously after the merge, once the typing so far has been saved, so the merge counted it as an edit of
+// this device: if it clashed, mergeData kept it as a "(conflict copy)" note and the stored note is the other device's.
+function reconcileEditorAfterSync() {
+  if (!editingId || !editorNote) return;
+  const stored = data.notes[editingId];
+  const { action, edited } = editorAfterSync({
+    opened: editorNote,
+    stored,
+    openedFp: fingerprint(editorNote),
+    storedFp: stored ? fingerprint(stored) : '',
+    startFp: editorStartFp,
+  });
+  if (action === 'none') return;
+  if (action === 'close') {
+    // Nothing is saved over it: forget the note first, so closing the editor does not commit.
+    const gone = stored?.deletedAt ? 'deleted' : 'moved to the trash';
+    editingId = null;
+    editorNote = null;
+    if ($('#editor').open) $('#editor').close();
+    endEditorSession();
+    showNotice(`This note was ${gone} on another device.${edited ? ' Your changes are kept as a copy.' : ''}`);
+    return;
+  }
+  editorNote = stored; // from here on the editor saves into the note that is stored
+  if (action === 'adopt') {
+    // Same content: leave the text and caret alone. Rebuild what is bound to the old object, and take a new baseline.
+    lastFingerprint = fingerprint({ ...stored, title: $('#edTitle').value, body: sanitizeHtml($('#edBody').innerHTML) });
+    editorStartFp = fingerprint(stored);
+    renderEditorMeta(stored);
+    return;
+  }
+  editorStartFp = fingerprint(stored);
+  fillEditor(stored);
+  $('#saved').textContent = edited ? 'Changed on another device. Your changes are kept as a copy.' : 'Updated from another device.';
 }
 
 // ---------- reminder controls inside the editor ----------
@@ -937,10 +1031,14 @@ async function runSync(interactive) {
   setStatus('Syncing…');
   try {
     // The note open in the editor keeps what the editor shows; its changes are saved when it closes.
-    const openNote = editingId ? data.notes[editingId] : null;
+    // Open means the editor is on screen: while it is closing, editingId is still set for a moment.
+    const openNote = $('#editor').open && editingId ? data.notes[editingId] : null;
     const merged = await syncNow({ data, password: syncPassword, config: syncConfig, interactive });
+    // Save the typing since the sync began first (a note opened meanwhile, too), so the merge sees it as an edit.
+    if (editingId) commitEditor();
     data = mergeData(data, merged); // keep edits made while the sync was running
-    if (openNote && editingId) data.notes[editingId] = openNote;
+    if (openNote && keepOpenNote(openNote, editingId, data.notes[openNote.id])) data.notes[openNote.id] = openNote;
+    reconcileEditorAfterSync(); // the stored copy of the open note may be another device's now
     // Store, then reschedule Android alarms and refresh widgets. Not save(): that would queue another sync.
     saveLocal(data);
     scheduleNativeReminders();
@@ -964,7 +1062,7 @@ function scheduleAutoSync() {
 }
 
 function flushAutoSync() {
-  if (!syncPending || $('#editor').open) return;
+  if (!syncMayStart({ pending: syncPending, editorOpen: $('#editor').open, holding: syncHolds > 0 })) return;
   if (!syncConfig.provider || !syncPassword) return;
   syncPending = false;
   runSync(false);
@@ -1236,13 +1334,17 @@ function createChannels() {
 
 // reminders://note/<id> (sent by the home-screen widget) opens that note in the editor.
 function openNoteFromUrl(url) {
-  const m = /^reminders:\/\/note\/(.+)$/.exec(url || '');
-  if (!m) return;
-  const id = decodeURIComponent(m[1]);
-  const note = data.notes[id];
-  if (!note || note.deletedAt || note.trashed) return; // deleted or trashed since the widget last updated
-  if ($('#editor').open) { if (editingId) commitEditor(); $('#editor').close(); }
-  openEditor(id);
+  const id = noteIdFromLink(url, data.notes); // null for a note deleted or trashed since the widget last updated
+  const action = linkAction(id, $('#editor').open, editingId);
+  if (action === 'ignore' || action === 'keep') return; // 'keep': a cold start delivers the same link twice
+  if (action !== 'switch') return openEditor(id);
+  syncHolds++; // a sync starting between the two notes could pull a newer copy of the second one past the editor
+  try {
+    closeEditorNow(); // saves the open note, so nothing typed is lost
+    openEditor(id);
+  } finally {
+    syncHolds--;
+  }
 }
 
 async function initNative() {
@@ -1273,7 +1375,7 @@ async function initNative() {
   APP()?.addListener('backButton', () => {
     if (selected.size) return clearSelection();
     // Top layer first: the newest dialog, then the drawer, then back to Notes, then leave the app.
-    const top = openDialogs[openDialogs.length - 1];
+    const top = openDialogs.top();
     if (top) {
       if (top.id === 'confirm') top.close('no'); // Back cancels a confirm, never confirms it
       else top.close();

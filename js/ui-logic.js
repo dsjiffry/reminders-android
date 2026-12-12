@@ -1,6 +1,7 @@
 // Small UI decisions with no DOM access, so they run in Node tests too.
 
 import { nextFor, nextOccurrence, startOf } from './recurrence.js';
+import { compareVV } from './model.js';
 
 export function clampInt(v, min, max, fallback) {
   const n = parseInt(v, 10);
@@ -56,4 +57,88 @@ export function undoDone(note, was, stamp) {
   r.doneThrough = was.doneThrough;
   if (note.updatedAt === stamp) note.updatedAt = was.updatedAt;
   return true;
+}
+
+// ---------- opening a note from a link or after a sync ----------
+
+// The note a reminders://note/<id> link opens: its id, or null when it is not such a link or the note
+// is gone (deleted, trashed, never existed). `notes` is the id -> note map.
+export function noteIdFromLink(url, notes) {
+  const m = /^reminders:\/\/note\/(.+)$/.exec(url || '');
+  if (!m) return null;
+  let id;
+  try { id = decodeURIComponent(m[1]); } catch { return null; }
+  const note = Object.prototype.hasOwnProperty.call(notes, id) ? notes[id] : null;
+  return note && !note.deletedAt && !note.trashed ? id : null;
+}
+
+// What to do with a note link, given the editor state:
+// 'ignore' (nothing to open), 'open' (editor closed), 'keep' (that note is already open: a cold start
+// delivers the same link twice) or 'switch' (another note is open: finish with it, then open this one).
+export function linkAction(id, editorOpen, editingId) {
+  if (!id) return 'ignore';
+  if (!editorOpen) return 'open';
+  return editingId === id ? 'keep' : 'switch';
+}
+
+// A dialog's close event arrives in a later task than close() itself. When the editor was reopened in
+// between (a link switched notes), that event belongs to the earlier opening and must be ignored: running
+// it would end the editing of the note the editor shows now, and its typing would never be saved.
+export const isStaleEditorClose = (editorOpen) => !!editorOpen;
+
+// After a sync the note that was open in the editor keeps the local copy the editor was built from. Only
+// while that same note is still the open one (a sync must never put it into another note's place), and
+// not when the sync brought a newer version of it (`merged`, the note now stored under that id).
+export function keepOpenNote(openNote, editingId, merged) {
+  if (!openNote || openNote.id !== editingId) return false;
+  if (!merged || merged === openNote) return false;
+  return compareVV(openNote.vv, merged.vv) !== 'y';
+}
+
+// A sync can store a newer copy of the note the editor shows (another device changed it) at any moment: when it
+// started with the editor closed, and the note was opened while it ran, keepOpenNote never applied. The editor
+// then holds text its note no longer has, and the next save would write that text over the newer copy and bump
+// its history, so the next sync would push it and the other device's edit would be gone without a trace.
+// This decides what the editor does right after the merge, once the typing so far has been saved into `opened`
+// (so the merge saw it as an edit of this device, and mergeData kept it as a conflict copy if it clashed).
+//   opened   the note object the editor was built from and saves into
+//   stored   the note stored under that id now (undefined when it is gone)
+//   openedFp, storedFp   what each shows to the user (the `fingerprint` of app.js)
+//   startFp  what `opened` showed when the editor was built: tells whether this session changed anything
+// Returns { action, edited }. action is
+//   'none'    the stored note is still the object the editor saves into: nothing to do
+//   'adopt'   another object with the same content: keep the editor as it is and save into the stored one
+//   'reload'  newer content: show the stored note. What was typed is not lost: `edited` says this session changed
+//             the note, and that version is already stored as a conflict copy
+//   'close'   the note was deleted or trashed on another device: close the editor without saving over that
+export function editorAfterSync({ opened, stored, openedFp, storedFp, startFp }) {
+  const edited = openedFp !== startFp;
+  if (!opened || stored === opened) return { action: 'none', edited };
+  if (!stored || stored.deletedAt || stored.trashed) return { action: 'close', edited };
+  return { action: openedFp === storedFp ? 'adopt' : 'reload', edited };
+}
+
+// ---------- closing the editor, syncing, and the stack of open dialogs ----------
+
+// True while an editor session is waiting to be finished: the editor dialog is already closed (Done or Back was
+// pressed, or a link closed it) but its 'close' event has not run onEditorClosed yet, so editingId is still set.
+export const hasPendingClose = (editorOpen, editingId) => !editorOpen && !!editingId;
+
+// May a due sync start now? Not while the editor is open, and not while one note is being swapped for another
+// ('holding'): a sync that starts in that gap can bring a newer copy of the next note after the editor
+// was already built from the old local one. The sync then runs when the editor is closed for good.
+export const syncMayStart = ({ pending, editorOpen, holding }) => !!pending && !editorOpen && !holding;
+
+// The dialogs that are open, oldest first, so Back closes the newest. A dialog is never in the list twice
+// (reopening it moves it to the top), and a 'close' event removes it only if the dialog really is closed:
+// the event comes in a later task than close(), and the dialog may have been reopened since.
+export function createDialogStack(isOpen = (d) => d.open) {
+  const list = [];
+  const drop = (d) => { const i = list.indexOf(d); if (i >= 0) list.splice(i, 1); };
+  return {
+    opened(d) { drop(d); list.push(d); },
+    closeEvent(d) { if (!isOpen(d)) drop(d); },
+    top() { for (let i = list.length - 1; i >= 0; i--) if (isOpen(list[i])) return list[i]; return undefined; },
+    size: () => list.length,
+  };
 }
