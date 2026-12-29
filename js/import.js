@@ -4,7 +4,7 @@
 // Accepts the Takeout .zip (reads Keep/*.json and Tasks/*.json from it) or loose JSON files.
 // HTML copies of Keep notes are ignored: the JSON copies carry the same content.
 
-import { newNote, bumpVV, uid } from './model.js';
+import { newNote, bumpVV, uid, normalizeNote } from './model.js';
 import { localDateString, nextOccurrence } from './recurrence.js';
 
 // Keep colours that exist in this app. Google's BROWN has no match, so it becomes orange.
@@ -307,7 +307,9 @@ export function addImported(data, notes) {
   const seen = new Set(Object.values(data.notes).filter((n) => !n.deletedAt).map((n) => n.importKey).filter(Boolean));
   let added = 0;
   let skipped = 0;
-  for (const n of notes) {
+  for (const raw of notes) {
+    const n = normalizeNote(raw, raw?.id); // wrong types are fixed, and anything that is not a note is left out
+    if (!n) continue;
     if (seen.has(n.importKey)) { skipped++; continue; }
     seen.add(n.importKey);
     data.notes[n.id] = n;

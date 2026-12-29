@@ -139,6 +139,7 @@ input:focus, select:focus, .ed-body:focus, .tb:focus-visible, .btn:focus-visible
   outline-offset: 1px;
 }
 .hint { font-size: 12px; color: var(--muted); }
+.hint.error { color: var(--danger); }
 .empty { text-align: center; color: var(--muted); padding: 80px 16px; }
 
 .btn {
@@ -477,7 +478,8 @@ svg.i {
   white-space: nowrap;
 }
 .chip.danger { background: var(--danger-soft); color: var(--danger); }
-.chip.done { padding-left: 10px; color: var(--muted); }
+.chip.done, .chip.plain { padding-left: 10px; }
+.chip.done { color: var(--muted); }
 .rchk {
   position: relative;
   width: 16px;

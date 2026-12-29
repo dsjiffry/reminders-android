@@ -9,10 +9,12 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
+
 // JS side: window.Capacitor.Plugins.SyncStore (see js/sync.js).
-// Keeps a copy of the sync settings in SharedPreferences, which Android backup
-// (Auto Backup and most backup apps) includes, so a restored phone can sync again.
-// The sync password is never stored here.
+// Keeps a copy of the non-secret sync settings (provider, owner, repo, branch, path) in SharedPreferences.
+// The sync password and the GitHub token are never stored here: they live in SyncSecretPlugin (Android Keystore).
+// This prefs file is also excluded from backups (res/xml/backup_rules.xml, data_extraction_rules.xml).
 @CapacitorPlugin(name = "SyncStore")
 public class SyncStorePlugin extends Plugin {
 
@@ -24,6 +26,8 @@ public class SyncStorePlugin extends Plugin {
     }
 
     // Resolves { json } with the saved settings, or { json: undefined } when none exist.
+    // Settings saved by versions before 1.1.17 may still hold the token here; the app moves it
+    // into the Keystore on its first start and then rewrites this entry without it (see js/sync.js).
     @PluginMethod
     public void get(PluginCall call) {
         JSObject ret = new JSObject();
@@ -31,6 +35,7 @@ public class SyncStorePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    // Saves the settings. Whatever the caller passes, a token never reaches the prefs file.
     @PluginMethod
     public void set(PluginCall call) {
         String json = call.getString("json");
@@ -38,7 +43,20 @@ public class SyncStorePlugin extends Plugin {
             call.reject("No settings to save");
             return;
         }
-        prefs().edit().putString(KEY, json).apply();
+        try {
+            JSONObject cfg = new JSONObject(json);
+            JSONObject github = cfg.optJSONObject("github");
+            if (github != null) github.remove("token");
+            json = cfg.toString();
+        } catch (Exception e) {
+            call.reject("The settings are not valid JSON");
+            return;
+        }
+        // commit(), not apply(): the caller deletes older copies only after this succeeds.
+        if (!prefs().edit().putString(KEY, json).commit()) {
+            call.reject("The settings could not be written");
+            return;
+        }
         call.resolve();
     }
 }

@@ -2,39 +2,50 @@
 // Notes are stored as a small HTML subset: b, strong, i, em, u, ul, ol, li,
 // div, p, br, span. Anything else is stripped, which keeps stored HTML safe.
 
-const ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'BR', 'DIV', 'P', 'UL', 'OL', 'LI', 'SPAN']);
-const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'IMG']);
-const ALLOWED_CLASSES = new Set(['checkline', 'checked', 'box', 'check-text', 'grip']);
-const ZWSP = '​';
+import { cleanInto } from './sanitize.js';
 
-export function sanitizeHtml(html) {
-  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
-  cleanChildren(doc.body);
-  return doc.body.innerHTML;
+const ZWSP = '\u200b';
+const MARK = '\uE000'; // private-use character: marks a block edge inside plainPreview
+
+// Read the DOM through the built-in getters, never through properties of the node itself: a form element
+// answers to its own named fields first (<input name=childNodes> hides form.childNodes), so reading
+// node.childNodes on untrusted markup can be made to return anything.
+let getters = null; // looked up on first use: this file is also loaded by Node tests, which have no DOM
+function domGetters() {
+  if (getters) return getters;
+  const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  getters = {
+    nodeType: get(Node.prototype, 'nodeType'),
+    nodeName: get(Node.prototype, 'nodeName'),
+    childNodes: get(Node.prototype, 'childNodes'),
+    textContent: get(Node.prototype, 'textContent'),
+    docBody: get(Document.prototype, 'body'),
+    getAttr: Element.prototype.getAttribute,
+  };
+  return getters;
 }
 
-function cleanChildren(parent) {
-  for (const node of [...parent.childNodes]) {
-    if (node.nodeType === Node.TEXT_NODE) continue;
-    if (node.nodeType !== Node.ELEMENT_NODE || DROP_TAGS.has(node.tagName)) {
-      node.remove();
-      continue;
-    }
-    // Drag handles are display-only. Never store them, so they do not leak into text or the saved body.
-    if (node.classList?.contains('grip')) {
-      node.remove();
-      continue;
-    }
-    cleanChildren(node);
-    if (!ALLOWED_TAGS.has(node.tagName)) {
-      node.replaceWith(...node.childNodes);
-      continue;
-    }
-    // Drop every attribute except a few class names we use for checklists.
-    const classes = [...node.classList].filter((c) => ALLOWED_CLASSES.has(c));
-    for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
-    if (classes.length) node.setAttribute('class', classes.join(' '));
-  }
+function domAdapter(doc) {
+  const g = domGetters();
+  return {
+    type: (n) => g.nodeType.call(n),
+    tag: (n) => g.nodeName.call(n).toUpperCase(),
+    children: (n) => [...g.childNodes.call(n)],
+    text: (n) => g.textContent.call(n),
+    classes: (n) => (g.getAttr.call(n, 'class') || '').split(/\s+/).filter(Boolean),
+    create: (tag) => doc.createElement(tag),
+    createText: (s) => doc.createTextNode(s),
+    setClass: (el, s) => el.setAttribute('class', s),
+    append: (p, c) => p.appendChild(c),
+  };
+}
+
+// The note HTML rebuilt from an allowlist (see sanitize.js). Safe to store and to show.
+export function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html'); // inert: nothing runs
+  const out = doc.createElement('div');
+  cleanInto(domGetters().docBody.call(doc), out, domAdapter(doc));
+  return out.innerHTML;
 }
 
 // Plain text for card previews and search. Checklists show ☐ / ☑ markers.
@@ -45,8 +56,10 @@ export function plainPreview(html) {
   }
   for (const li of doc.body.querySelectorAll('li')) li.prepend(doc.createTextNode('• '));
   for (const br of doc.body.querySelectorAll('br')) br.replaceWith('\n');
-  for (const block of doc.body.querySelectorAll('div, p, li')) block.append('\n');
-  return doc.body.textContent.replaceAll(ZWSP, '').replace(/\n{3,}/g, '\n\n').trim();
+  // A mark on both sides of every block, so "milk<div>bread</div>" is two lines, not "milkbread".
+  // Touching marks (the end of one block, the start of the next) make one line break.
+  for (const block of doc.body.querySelectorAll('div, p, li')) { block.prepend(MARK); block.append(MARK); }
+  return doc.body.textContent.replaceAll(ZWSP, '').replace(/\uE000+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 const STYLE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u' };
@@ -140,6 +153,19 @@ function makeBox() {
   return box;
 }
 
+// Screen readers: the box is a checkbox, named by its text, and its state follows the line. These attributes
+// only exist in the editor: sanitizeHtml never stores them.
+function markBox(box, line) {
+  const label = (line.querySelector('.check-text')?.textContent || '').replaceAll(ZWSP, '').trim();
+  box.setAttribute('role', 'checkbox');
+  box.setAttribute('aria-checked', String(line.classList.contains('checked')));
+  box.setAttribute('aria-label', label || 'Checklist item');
+}
+
+export function syncCheckAria(root) {
+  for (const box of root.querySelectorAll('.checkline > .box')) markBox(box, box.parentElement);
+}
+
 // The drag handle at the right of a checklist line. It is not text, so it is never saved as text.
 function makeGrip() {
   const grip = document.createElement('span');
@@ -219,6 +245,7 @@ export function repairChecklines(editor) {
       fixed = true;
     }
     if (line.lastElementChild !== grip) line.append(grip);
+    markBox(box, line);
     if (fixed && !first) first = line;
   }
   return first;
@@ -559,6 +586,8 @@ function moveChecklistLine(editor, line) {
 function tickLine(root, line) {
   line.classList.toggle('checked');
   moveChecklistLine(root, line);
+  const box = line.querySelector(':scope > .box');
+  if (box) markBox(box, line);
 }
 
 // The same tick on a stored note body, for the boxes on cards. `index` counts all .checkline

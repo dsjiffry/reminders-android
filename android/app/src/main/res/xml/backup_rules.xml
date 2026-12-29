@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older (android:fullBackupContent). Everything is backed up as before except the two
+     preference files that hold sync secrets: sync_secret (Keystore-encrypted password and GitHub token,
+     useless on another phone anyway) and sync_config (sync settings; an older version stored the token here). -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="sync_secret.xml" />
+    <exclude domain="sharedpref" path="sync_config.xml" />
+</full-backup-content>

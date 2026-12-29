@@ -27,9 +27,9 @@ If you are looking for a Google Keep alternative, a notes app with reminders, or
 - **Reminders** with a date and time, or all day (fires at 09:00).
 - **Repeats**: daily, weekly on chosen weekdays, monthly on a day, yearly on a month and day, or every N days, weeks, months or years.
 - **Overdue, Upcoming and Done** views. Mark a reminder done to skip that occurrence.
-- **Notifications**, including when the app is closed. The next 10 occurrences are scheduled.
+- **Notifications**, including when the app is closed. Upcoming occurrences are scheduled up to a year ahead, within Android's limit of about 400 pending alarms: every one-off reminder first, then the soonest occurrences of the repeating ones (at most 60 for a daily reminder). They are refreshed each time the app opens. Notifications must be allowed for this to work.
 - **Home-screen widget**: pick a note and see its title and checklist. The list scrolls, checkbox taps tick items, and the round open button opens the note in the app.
-- **Encrypted sync to GitHub**: notes are merged with the remote copy (newest edit wins per note, deletions propagate), then encrypted with **AES-256-GCM**. The key comes from your password through **PBKDF2-SHA256 (600,000 iterations)**. The password is never stored.
+- **Encrypted sync to GitHub**: notes are merged with the remote copy (newest edit wins per note, deletions propagate), then encrypted with **AES-256-GCM**. The key comes from your password through **PBKDF2-SHA256 (600,000 iterations)**. The password is never sent anywhere or written to the sync file. On the phone it and the GitHub access token are kept encrypted with keys in the **Android Keystore** (so syncing works without retyping them), and neither is included in Android backups, so a restored phone asks for both again.
 - **Import** from a Google Keep Takeout export.
 
 ## Install
@@ -58,7 +58,7 @@ The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Insta
 1. Create a repository (private recommended) and a **fine-grained personal access token** limited to that repository with *Contents: Read and write*.
 2. In the app: ☰ menu → Sync & settings → choose GitHub → enter owner, repo, branch, file path and token → enter your sync password → **Sync now**.
 
-Only the encrypted file is committed. The token is stored on the device.
+Only the encrypted file is committed. The token is kept encrypted by the **Android Keystore** on the phone (like the sync password) and is never written to the app settings, logs or the sync file. It is excluded from Android backups and device transfer, so a restored phone asks for the token and password again. Use **Forget saved token** in the settings to remove it. A token saved by an earlier version is moved into the Keystore the first time the new version starts. After updating, create a new GitHub token and revoke the old one: copies of the old token can linger in older backups.
 
 ## Tests
 

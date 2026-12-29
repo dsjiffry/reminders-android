@@ -2,6 +2,7 @@
 
 import { nextFor, nextOccurrence, startOf } from './recurrence.js';
 import { compareVV } from './model.js';
+import { canAlert, upcomingAlerts } from './alerts.js';
 
 export function clampInt(v, min, max, fallback) {
   const n = parseInt(v, 10);
@@ -21,12 +22,36 @@ export function emptyText(view, query) {
   return EMPTY_TEXT[view];
 }
 
+// Does `text` match the search `query`? An empty query matches everything. Case ignored, and any run of
+// white space (new lines, non-breaking spaces) counts as one space on both sides.
+export function matchesQuery(text, query) {
+  const q = squash(query);
+  return !q || squash(text).includes(q);
+}
+
+// Whether a note shows in the list for `view` (notes, archive or trash) and `filter` (all or reminders).
+// While a search is on (`searching`), Notes and Archive both look through every note that is not in the trash,
+// archived or not. Trashed notes are only listed in the trash.
+export function inNoteList({ view, filter, archived, trashed, hasReminder, searching }) {
+  if (view === 'trash') return !!trashed;
+  if (trashed) return false;
+  if (view === 'notes' && filter === 'reminders') return !!hasReminder;
+  if (searching) return true;
+  if (view === 'archive') return !!archived;
+  return !archived;
+}
+
 // Status of a reminder at `now`: upcoming, done, or overdue (one-off that passed).
 export function reminderStatus(r, now) {
   const next = nextFor(r, now);
   if (next) return { kind: 'upcoming', at: next };
-  const done = !!r.doneThrough && new Date(r.doneThrough) >= startOf(r);
-  return { kind: done ? 'done' : 'overdue', at: startOf(r) };
+  const start = startOf(r);
+  const done = !!r.doneThrough && new Date(r.doneThrough) >= start;
+  if (done) return { kind: 'done', at: start };
+  // An all-day reminder alerts at 9:00 but belongs to the whole day: it is not overdue until the day is over.
+  const sameDay = start.getFullYear() === now.getFullYear() && start.getMonth() === now.getMonth() && start.getDate() === now.getDate();
+  if (!r.time && sameDay) return { kind: 'upcoming', at: start };
+  return { kind: 'overdue', at: start };
 }
 
 // The warning in the reminder picker when what is picked will never alert, else ''.
@@ -195,3 +220,133 @@ export function keptNotice({ text, reminders }) {
   if (reminders) return 'Your reminder changes were not kept.';
   return '';
 }
+
+// ---------- comparing notes ----------
+
+const canon = (v) => (Array.isArray(v) ? v.map(canon)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+
+// Reminders as text, to tell whether they changed. notifiedFor is left out (it only records which alert this
+// phone already showed, and normalizing a note adds it), and keys are in a fixed order.
+export const remindersKey = (reminders) =>
+  JSON.stringify((Array.isArray(reminders) ? reminders : []).map((r) => {
+    const { notifiedFor, ...rest } = r && typeof r === 'object' ? r : {};
+    return canon(rest);
+  }));
+
+// What a note shows to the user. U+200B only marks a word break, so a body that differs only by it is not an edit.
+export const noteFingerprint = (n) =>
+  JSON.stringify([n.title, (n.body || '').replaceAll('\u200b', ''), remindersKey(n.reminders), n.color, n.pinned, n.archived, n.trashed]);
+
+// ---------- search ----------
+
+// Lower-case text with every run of white space (tabs, new lines, non-breaking spaces) as one space,
+// and the invisible word-break mark U+200B removed.
+const squash = (s) => String(s ?? '').toLowerCase().replace(/\u200b/g, '').replace(/\s+/g, ' ').trim();
+
+// Archived notes show an "Archived" label wherever a search is on, and in every list except the Archive itself.
+export const showsArchivedChip = ({ archived, trashed, view, searching }) =>
+  !!archived && !trashed && (!!searching || view !== 'archive');
+
+// ---------- bulk archive ----------
+
+// What the Archive button of the selection bar does: 'unarchive' when every selected note is already archived
+// (it cannot be empty), else 'archive' (notes that are archived already are left as they are).
+export const bulkArchiveMode = (notes) => (notes.length && notes.every((n) => n.archived) ? 'unarchive' : 'archive');
+
+// ---------- Back button ----------
+
+// What the Back button does, top layer first: an open dialog, the + menu, the drawer, a selection,
+// a search, a view other than Notes, and last the app itself.
+export function backAction({ dialogOpen, menuOpen, drawerOpen, selecting, searching, view, filter }) {
+  if (dialogOpen) return 'dialog';
+  if (menuOpen) return 'menu';
+  if (drawerOpen) return 'drawer';
+  if (selecting) return 'selection';
+  if (searching) return 'search';
+  if (view !== 'notes' || filter !== 'all') return 'view';
+  return 'exit';
+}
+
+// ---------- reminder picker ----------
+
+// The weekday, day of the month and month that a picked date implies ('YYYY-MM-DD'), or null.
+export function repeatFieldsFromDate(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || '');
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12);
+  if (Number.isNaN(d.getTime())) return null;
+  return { weekday: d.getDay(), monthDay: d.getDate(), month: d.getMonth() + 1 };
+}
+
+// Which repeat fields of a saved reminder were set by hand, so changing the date must not overwrite them.
+// A field counts only if the saved frequency uses it (weekdays: weekly, day of month: monthly and yearly,
+// month: yearly) and it differs from what the date implies. Others (an imported reminder stores weekdays [1])
+// follow the date. `base` is the start date of the reminder.
+export function repeatEdits(rep, base) {
+  const r = rep || {};
+  const freq = r.freq;
+  return {
+    weekdays: freq === 'weekly' && !!r.weekdays?.length && !(r.weekdays.length === 1 && r.weekdays[0] === base.getDay()),
+    monthDay: (freq === 'monthly' || freq === 'yearly') && !!r.monthDay && r.monthDay !== base.getDate(),
+    month: freq === 'yearly' && !!r.month && r.month !== base.getMonth() + 1,
+  };
+}
+
+// The first time a reminder really alerts at or after its start date. With a repeat that does not
+// include the start day (weekly on Mon, but the date is a Wednesday) that is a later day.
+export function firstOccurrence(r) {
+  const start = startOf(r);
+  return nextOccurrence(r, new Date(start.getTime() - 1)) || start;
+}
+
+// ---------- system alarms ----------
+
+export const MAX_ALARMS = 400; // Android keeps a limited number of pending alarms per app
+export const ALARM_HORIZON_DAYS = 365; // nothing is scheduled further ahead than this; a later reschedule picks it up
+// The most occurrences of one repeating reminder that are scheduled at once. A daily one needs many, a yearly one few.
+export const ALARM_MAX_EACH = { daily: 60, weekly: 30, monthly: 14, yearly: 3 };
+const DAY_MS = 86400000;
+
+// The occurrences to schedule as system alarms, sorted by time, never more than `limit`.
+// Only upcoming one-off reminders count: each takes one slot, reserved first (the soonest ones if there are
+// more than `limit`). The rest is shared by the repeating reminders (at least `minEach` occurrences each when
+// there is room, at most ALARM_MAX_EACH for their kind), soonest first. Nothing is planned past the horizon.
+export function planAlarms(notes, now, { limit = MAX_ALARMS, minEach = 10, horizonDays = ALARM_HORIZON_DAYS, maxEach = ALARM_MAX_EACH } = {}) {
+  const end = new Date(now.getTime() + horizonDays * DAY_MS);
+  const byTime = (a, b) => a.at - b.at || (a.reminderId < b.reminderId ? -1 : 1);
+  const oneOffs = [];
+  const repeating = [];
+  for (const n of notes) {
+    if (!canAlert(n) || !Array.isArray(n.reminders)) continue;
+    for (const r of n.reminders) {
+      const first = nextFor(r, now); // null for a one-off that is past or done
+      if (!first || first > end) continue;
+      if (r.repeat?.freq && r.repeat.freq !== 'none') repeating.push({ note: n, r, first });
+      else oneOffs.push({ note: n, reminderId: r.id, at: first });
+    }
+  }
+  oneOffs.sort(byTime);
+  const out = oneOffs.slice(0, limit);
+  const free = limit - out.length;
+  if (repeating.length && free > 0) {
+    const share = Math.max(minEach, Math.floor(free / repeating.length));
+    const more = [];
+    for (const { note, r, first } of repeating) {
+      const cap = Math.min(share, maxEach[r.repeat.freq] ?? minEach);
+      let at = first;
+      for (let i = 0; i < cap && at && at <= end; i++) {
+        more.push({ note, reminderId: r.id, at });
+        at = nextOccurrence(r, at);
+      }
+    }
+    more.sort(byTime);
+    out.push(...more.slice(0, free));
+  }
+  return out.sort(byTime);
+}
+
+// What decides whether the system alarms need to change: the same ids, titles, texts and exact flag mean
+// the alarms already set are right. `list` is the notifications as given to the plugin.
+export const alarmPlanKey = (list, exact) =>
+  JSON.stringify([!!exact, list.map((n) => [n.id, n.title, n.body])]);

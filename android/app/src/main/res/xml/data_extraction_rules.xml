@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer (android:dataExtractionRules): same exclusions for cloud backup and phone-to-phone transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="sync_secret.xml" />
+        <exclude domain="sharedpref" path="sync_config.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="sync_secret.xml" />
+        <exclude domain="sharedpref" path="sync_config.xml" />
+    </device-transfer>
+</data-extraction-rules>

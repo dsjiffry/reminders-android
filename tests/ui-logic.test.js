@@ -4,7 +4,7 @@ import {
   clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone,
   noteIdFromLink, linkAction, isStaleEditorClose, keepOpenNote, editorAfterSync,
   hasPendingClose, syncMayStart, createDialogStack, closesPrompts, noteAfterConfirm, trashedByIds,
-  noteForNotification, editorNeedsRefill, keptNotice,
+  noteForNotification, editorNeedsRefill, keptNotice, matchesQuery, inNoteList,
 } from '../js/ui-logic.js';
 import { previewLines, endsInWord } from '../js/editor.js';
 import { mergeData, bumpVV } from '../js/model.js';
@@ -172,6 +172,48 @@ test('a search with no match says so in Reminders too', () => {
   assert.equal(emptyText('notes', 'zz'), 'No matching notes.');
   assert.match(emptyText('reminders', '  '), /^Add a reminder/);
   assert.equal(emptyText('trash', ''), 'Nothing in the trash.');
+});
+
+// ---------- search across notes and archive ----------
+
+test('matchesQuery ignores case and surrounding spaces, and an empty query matches all', () => {
+  assert.equal(matchesQuery('Buy MILK today', 'milk'), true);
+  assert.equal(matchesQuery('Buy MILK today', '  milk  '), true);
+  assert.equal(matchesQuery('Buy bread', 'milk'), false);
+  assert.equal(matchesQuery('anything', ''), true);
+  assert.equal(matchesQuery('anything', '   '), true);
+});
+
+test('inNoteList: without a search, Notes shows active notes and Archive shows archived ones', () => {
+  const base = { filter: 'all', hasReminder: false, searching: false };
+  assert.equal(inNoteList({ ...base, view: 'notes', archived: false, trashed: false }), true);
+  assert.equal(inNoteList({ ...base, view: 'notes', archived: true, trashed: false }), false);
+  assert.equal(inNoteList({ ...base, view: 'archive', archived: true, trashed: false }), true);
+  assert.equal(inNoteList({ ...base, view: 'archive', archived: false, trashed: false }), false);
+});
+
+test('inNoteList: a search in Notes or Archive covers active and archived notes together', () => {
+  const s = { filter: 'all', hasReminder: false, searching: true, trashed: false };
+  for (const view of ['notes', 'archive']) {
+    assert.equal(inNoteList({ ...s, view, archived: false }), true, `${view}: active`);
+    assert.equal(inNoteList({ ...s, view, archived: true }), true, `${view}: archived`);
+  }
+});
+
+test('inNoteList: trashed notes never show in a search, only in the trash', () => {
+  for (const archived of [false, true]) {
+    for (const view of ['notes', 'archive']) {
+      assert.equal(inNoteList({ view, filter: 'all', archived, trashed: true, hasReminder: true, searching: true }), false);
+    }
+    assert.equal(inNoteList({ view: 'trash', filter: 'all', archived, trashed: true, hasReminder: false, searching: true }), true);
+    assert.equal(inNoteList({ view: 'trash', filter: 'all', archived, trashed: false, hasReminder: false, searching: true }), false);
+  }
+});
+
+test('inNoteList: Reminders keeps archived notes that have a reminder, with or without a search', () => {
+  assert.equal(inNoteList({ view: 'notes', filter: 'reminders', archived: true, trashed: false, hasReminder: true, searching: false }), true);
+  assert.equal(inNoteList({ view: 'notes', filter: 'reminders', archived: false, trashed: false, hasReminder: false, searching: true }), false);
+  assert.equal(inNoteList({ view: 'notes', filter: 'reminders', archived: true, trashed: false, hasReminder: false, searching: true }), false);
 });
 
 // ---------- note links and syncs while a note is open ----------

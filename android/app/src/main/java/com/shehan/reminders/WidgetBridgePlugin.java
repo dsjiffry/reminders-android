@@ -20,6 +20,14 @@ public class WidgetBridgePlugin extends Plugin {
         call.resolve();
     }
 
+    // The ids of the notes that have a widget: the snapshot must always include them.
+    @PluginMethod
+    public void getWidgetNoteIds(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("ids", WidgetStore.widgetNoteIds(getContext()));
+        call.resolve(ret);
+    }
+
     // Hand over checkbox taps made on widgets since the last call.
     @PluginMethod
     public void getPendingToggles(PluginCall call) {

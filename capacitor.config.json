@@ -2,6 +2,7 @@
   "appId": "com.shehan.reminders",
   "appName": "Reminders",
   "webDir": "www",
+  "loggingBehavior": "none",
   "server": {
     "androidScheme": "https"
   },

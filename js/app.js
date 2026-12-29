@@ -1,16 +1,17 @@
 // UI wiring: views, note cards, editor, reminders, settings and sync status.
 
 import { loadLocal, saveLocal, newNote, mergeData, bumpVV, uid } from './model.js';
-import { nextFor, nextOccurrence, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
+import { nextFor, startOf, describeRepeat, localDateString, WEEKDAY_NAMES, MONTH_NAMES } from './recurrence.js';
 import {
   sanitizeHtml, plainPreview, previewLines, bindEditor, toggleChecklist, repairChecklines,
-  breakWordAtCaret, focusBodyEnd, toggleBodyLine,
+  breakWordAtCaret, focusBodyEnd, toggleBodyLine, syncCheckAria,
 } from './editor.js';
 import {
-  clampInt, emptyText, reminderStatus, pastWarning, undoArchive, undoDone,
+  clampInt, emptyText, inNoteList, matchesQuery, reminderStatus, pastWarning, undoArchive, undoDone,
   noteIdFromLink, linkAction, isStaleEditorClose, keepOpenNote, editorAfterSync,
   hasPendingClose, syncMayStart, createDialogStack, closesPrompts, noteAfterConfirm, trashedByIds,
-  noteForNotification, editorNeedsRefill, keptNotice,
+  noteForNotification, editorNeedsRefill, keptNotice, noteFingerprint, remindersKey,
+  showsArchivedChip, bulkArchiveMode, backAction, repeatFieldsFromDate, repeatEdits, firstOccurrence, planAlarms, alarmPlanKey,
 } from './ui-logic.js';
 import { pushWidgetSnapshot, takePendingToggles } from './widget.js';
 import { icon, hydrateIcons } from './icons.js';
@@ -19,10 +20,11 @@ import {
 } from './update.js';
 import {
   syncNow, loadSyncConfig, saveSyncConfig, restoreSyncConfigIfMissing, PROVIDER_LABELS,
-  storeSyncPassword, loadSyncPassword,
+  storeSyncPassword, loadSyncPassword, clearSyncPassword,
+  loadSyncTokenAtStartup, saveSettingsWithToken, forgetToken, withToken, tokenOf, syncBlockedText, TOKEN_NOT_SAVED_TEXT,
 } from './sync.js';
 import { readZipEntries, takeoutEntryWanted, notesFromFiles, addImported } from './import.js';
-import { canAlert, upcomingAlerts } from './alerts.js';
+import { canAlert } from './alerts.js';
 
 const $ = (sel) => document.querySelector(sel);
 const COLORS = ['default', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
@@ -40,9 +42,16 @@ let editingIsNew = false;
 let lastFingerprint = '';
 let editorNote = null;                 // the note object the editor was built from and saves into
 let editorStart = null;                // what that note looked like when the editor was built: see startOfEditing
-let syncPassword = '';                 // kept in memory only
-let syncConfig = loadSyncConfig();
+let syncPassword = '';                 // in memory; the Keystore keeps the saved copy
+let syncConfig = loadSyncConfig();     // the GitHub token is added in init() from the Keystore and is never saved with the rest
+// How the token is held. plainRemains: an old plain-text copy could not be moved into the Keystore yet, so it must
+// not be deleted until it is. unreadable: the Keystore read failed, so nothing is known about the saved token; sync
+// stays off and the read is tried again when the app is opened.
+let tokenState = { plainRemains: false, unreadable: false };
 let selectedWeekdays = new Set([1]);
+let closeFabMenu = () => {}; // set in wire(): hides the + menu (the Back button uses it)
+const MAX_PENDING_ALARMS = 400; // Android limits how many alarms an app may keep pending
+const DRAWER_EDGE = 40; // px from the left edge where a swipe opens the drawer (cards ignore swipes that start here)
 let syncPending = false;               // a save happened and a sync is due
 let syncRunning = false;
 let commitTimer = null;
@@ -57,12 +66,12 @@ const touch = (n) => { n.updatedAt = new Date().toISOString(); bumpVV(n); };
 const remindersOf = (n) => (Array.isArray(n?.reminders) ? n.reminders : []);
 const byRecent = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
 // U+200B only marks a word break (breakWordAtCaret), so a body that differs only by it is not an edit.
-const fingerprint = (n) => JSON.stringify([n.title, (n.body || '').replaceAll(ZWSP, ''), n.reminders, n.color, n.pinned, n.archived, n.trashed]);
+const fingerprint = noteFingerprint;
 const cur = () => (editingId ? data.notes[editingId] : null);
 // What a note looked like when the editor was built, all of it (editorAfterSync), and in two parts (keptNotice), so that
 // afterwards "what did this session change" can be answered: the text and settings, and the reminders.
-const startOfEditing = (n) => ({ all: fingerprint(n), text: fingerprint({ ...n, reminders: [] }), reminders: JSON.stringify(remindersOf(n)) });
-const editedSince = (n) => ({ text: fingerprint({ ...n, reminders: [] }) !== editorStart.text, reminders: JSON.stringify(remindersOf(n)) !== editorStart.reminders });
+const startOfEditing = (n) => ({ all: fingerprint(n), text: fingerprint({ ...n, reminders: [] }), reminders: remindersKey(n.reminders) });
+const editedSince = (n) => ({ text: fingerprint({ ...n, reminders: [] }) !== editorStart.text, reminders: remindersKey(n.reminders) !== editorStart.reminders });
 
 // Track open dialogs in the order they were opened, so Back closes the one on top.
 // A dialog is listed once however often it is reopened, and its close listener is added once and stays: a close
@@ -221,21 +230,22 @@ function offerUndo(message, items, revert) {
 
 const beforeArchive = (n) => ({ archived: n.archived, updatedAt: n.updatedAt });
 
-function offerArchiveUndo(items) {
-  offerUndo(items.length === 1 ? 'Note archived' : `${items.length} notes archived`, items, undoArchive);
+function offerArchiveUndo(items, archived = true) {
+  const word = archived ? 'archived' : 'unarchived';
+  offerUndo(items.length === 1 ? `Note ${word}` : `${items.length} notes ${word}`, items, undoArchive);
 }
 
-// Archive notes from the list. Pins are kept, so unarchiving brings them back pinned.
-function archiveNotes(notes) {
-  const items = notes.filter((n) => !n.archived).map((n) => {
+// Archive notes from the list (or unarchive them with archive = false). Pins are kept, so unarchiving brings them back pinned.
+function archiveNotes(notes, archive = true) {
+  const items = notes.filter((n) => !!n.archived !== archive).map((n) => {
     const was = beforeArchive(n);
-    n.archived = true;
+    n.archived = archive;
     touch(n);
     return { id: n.id, was, stamp: n.updatedAt };
   });
   save();
   renderAll();
-  offerArchiveUndo(items);
+  offerArchiveUndo(items, archive);
 }
 
 // ---------- confirmation dialog ----------
@@ -264,13 +274,17 @@ async function applyWidgetToggles() {
   // Whatever was typed in the open note goes into the note first, so the tick is applied on top of it and both survive.
   if (editingId && pending.some((t) => t.noteId === editingId)) commitEditor();
   const changed = new Set();
-  for (const { noteId, idx } of pending) {
+  for (const { noteId, idx, checked } of pending) {
     const n = data.notes[noteId];
     if (!n || n.deletedAt) continue;
     const doc = new DOMParser().parseFromString(`<body>${n.body}</body>`, 'text/html');
     const line = doc.body.querySelectorAll('.checkline')[idx];
     if (!line) continue;
-    line.classList.toggle('checked');
+    // The widget says which state the tap wanted: set that, so a tap that was already applied is not undone.
+    // (Older queued taps carry no state and flip the line, as before.)
+    const want = typeof checked === 'boolean' ? checked : !line.classList.contains('checked');
+    if (line.classList.contains('checked') === want) continue;
+    line.classList.toggle('checked', want);
     n.body = sanitizeHtml(doc.body.innerHTML);
     touch(n);
     changed.add(noteId);
@@ -314,18 +328,12 @@ function formatWhen(d, allDay = false) {
 // ---------- views ----------
 
 function visibleNotes() {
-  const q = query.trim().toLowerCase();
-  return activeNotes().filter((n) => {
-    if (q && !`${n.title} ${plainPreview(n.body)}`.toLowerCase().includes(q)) return false;
+  const searching = !!query.trim();
+  return activeNotes().filter((n) =>
     // Archived notes that have a reminder stay on the Reminders list, so their reminders are not lost.
-    if (view === 'notes') {
-      if (n.trashed) return false;
-      if (filter === 'reminders') return remindersOf(n).length > 0;
-      return !n.archived;
-    }
-    if (view === 'archive') return n.archived && !n.trashed;
-    return n.trashed;
-  });
+    inNoteList({ view, filter, archived: !!n.archived, trashed: !!n.trashed, hasReminder: remindersOf(n).length > 0, searching })
+    // The preview is only built while a search is on: it parses every note's HTML.
+    && (!searching || matchesQuery(`${n.title} ${plainPreview(n.body)}`, query)));
 }
 
 function renderAll() {
@@ -345,6 +353,9 @@ function renderAll() {
   const inTrash = view === 'trash';
   $('#selPin').hidden = inTrash;
   $('#selArchive').hidden = inTrash;
+  const archiveLabel = bulkArchiveMode(selectedNotes()) === 'unarchive' ? 'Unarchive' : 'Archive';
+  $('#selArchive').title = archiveLabel;
+  $('#selArchive').setAttribute('aria-label', archiveLabel);
   $('#selRestore').hidden = !inTrash;
   const trashLabel = inTrash ? 'Delete forever' : 'Move to trash';
   $('#selTrash').title = trashLabel;
@@ -431,7 +442,8 @@ function cardEl(n) {
   const card = el('article', 'card');
   card.dataset.color = n.color || 'default';
   card.setAttribute('role', 'button');
-  card.setAttribute('aria-label', n.title || plainPreview(n.body).slice(0, 80) || 'Untitled note');
+  const archivedChip = showsArchivedChip({ archived: n.archived, trashed: n.trashed, view, searching: !!query.trim() });
+  card.setAttribute('aria-label', `${n.title || plainPreview(n.body).slice(0, 80) || 'Untitled note'}${archivedChip ? ', Archived' : ''}`);
   if (selected.has(n.id)) card.classList.add('selected');
   if (n.pinned) {
     const pinIco = el('span', 'pin-ico');
@@ -473,6 +485,9 @@ function cardEl(n) {
     for (const r of rs.slice(0, 2)) meta.append(reminderChip(r));
     if (rs.length > 2) meta.append(el('span', 'rem-more', `+${rs.length - 2}`));
   }
+  // Archived notes that show up in Notes (search) or on the Reminders list say so, and so does every search.
+  // The Archive view needs no label while nothing is searched.
+  if (archivedChip) meta.prepend(chip('Archived', 'chip plain'));
   if (meta.childElementCount) card.append(meta);
 
   if (view === 'trash') {
@@ -532,6 +547,8 @@ function cardEl(n) {
     };
     card.addEventListener('pointerdown', (e) => {
       delete card.dataset.dragged; // clear a flag left by a swipe that had no click after it
+      // A touch that starts in the drawer's edge zone belongs to the drawer swipe, not to archiving.
+      if (e.clientX <= DRAWER_EDGE && getComputedStyle($('#scrim')).display !== 'none') { swipe = null; return; }
       swipe = { x: e.clientX, y: e.clientY, dragging: false };
     });
     card.addEventListener('pointermove', (e) => {
@@ -609,7 +626,7 @@ function reminderRow({ n, r, s }) {
   info.append(
     el('div', 'rem-title', n.title || plainPreview(n.body).split('\n')[0] || 'Untitled'),
     el('div', 'rem-sub',
-      `${s.kind === 'overdue' ? 'Was due ' : ''}${formatWhen(s.at, !r.time)} · ${describeRepeat(r)}`),
+      `${s.kind === 'overdue' ? 'Was due ' : ''}${formatWhen(s.at, !r.time)} · ${describeRepeat(r)}${showsArchivedChip({ archived: n.archived, trashed: n.trashed, view, searching: !!query.trim() }) ? ' · Archived' : ''}`),
   );
   row.append(check, info);
   row.addEventListener('click', () => openEditor(n.id));
@@ -689,9 +706,10 @@ function renderReminderChip(n) {
   $('#rmChip .rm-chip-text').textContent = rs.length ? 'Add reminder' : 'Remind me';
   $('#rmChips').replaceChildren(...rs.map((r, i) => {
     const repeat = r.repeat?.freq && r.repeat.freq !== 'none' ? ` · ${describeRepeat(r)}` : '';
-    const { kind } = reminderStatus(r, now());
+    const s = reminderStatus(r, now()); // s.at is the next occurrence of a repeating reminder
+    const { kind } = s;
     const state = { done: 'Done · ', overdue: 'Overdue · ' }[kind] || '';
-    const b = el('button', `rm-chip-btn${state ? ` ${kind}` : ''}`, `${state}${formatWhen(startOf(r), !r.time)}${repeat}`);
+    const b = el('button', `rm-chip-btn${state ? ` ${kind}` : ''}`, `${state}${formatWhen(s.at, !r.time)}${repeat}`);
     b.type = 'button';
     b.addEventListener('click', () => openReminderDialog(i));
     return b;
@@ -735,6 +753,8 @@ function renderEditorMeta(n) {
   const pin = $('#edPin');
   pin.classList.toggle('on', !!n.pinned);
   pin.title = n.pinned ? 'Unpin' : 'Pin';
+  pin.setAttribute('aria-label', pin.title);
+  pin.setAttribute('aria-pressed', String(!!n.pinned));
   $('#edArchive').textContent = n.archived ? 'Unarchive' : 'Archive';
   // Tint the editor itself so the chosen colour shows while editing, not only on the card.
   $('#editor .ed').dataset.color = n.color || 'default';
@@ -758,12 +778,16 @@ function renderEditorMeta(n) {
 function syncStyleButtons() {
   const inBody = $('#edBody').contains(window.getSelection()?.anchorNode);
   for (const cmd of ['bold', 'italic', 'underline']) {
-    $(`.tb[data-cmd="${cmd}"]`).classList.toggle('on', inBody && document.queryCommandState(cmd));
+    const on = inBody && document.queryCommandState(cmd);
+    const btn = $(`.tb[data-cmd="${cmd}"]`);
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
   }
 }
 
 // "Uncheck all" shows only while the note has a checked checklist item.
 function syncUncheckButton() {
+  syncCheckAria($('#edBody')); // box states for screen readers follow the lines
   $('#edUncheck').hidden = !$('#edBody').querySelector('.checkline.checked');
 }
 
@@ -888,12 +912,14 @@ function buildWeekdays() {
     b.type = 'button';
     b.dataset.wd = wd;
     b.title = WEEKDAY_NAMES[wd];
+    b.setAttribute('aria-label', WEEKDAY_NAMES[wd]);
     b.addEventListener('click', () => {
       if (selectedWeekdays.has(wd)) {
         if (selectedWeekdays.size > 1) selectedWeekdays.delete(wd); // keep at least one day
       } else {
         selectedWeekdays.add(wd);
       }
+      rmEdited.weekdays = true;
       refreshWeekdayButtons();
       syncReminderControls();
       commitEditor();
@@ -902,13 +928,26 @@ function buildWeekdays() {
   }));
 }
 
+// Which repeat fields the user set by hand. The others follow the picked date (its weekday, day of the month, month).
+let rmEdited = { weekdays: false, monthDay: false, month: false };
+
+function applyDateDefaults() {
+  const f = repeatFieldsFromDate($('#rmDate').value);
+  if (!f) return;
+  if (!rmEdited.weekdays) { selectedWeekdays = new Set([f.weekday]); refreshWeekdayButtons(); }
+  if (!rmEdited.monthDay) $('#rmMonthDayInput').value = f.monthDay;
+  if (!rmEdited.month) $('#rmMonth').value = f.month;
+}
+
 function buildMonths() {
   $('#rmMonth').replaceChildren(...MONTH_NAMES.map((m, i) => new Option(m, String(i + 1))));
 }
 
 function refreshWeekdayButtons() {
   for (const b of $('#rmWeekdays').children) {
-    b.classList.toggle('on', selectedWeekdays.has(Number(b.dataset.wd)));
+    const on = selectedWeekdays.has(Number(b.dataset.wd));
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
   }
 }
 
@@ -934,6 +973,8 @@ function setReminderUI(r, { defaultOn = false } = {}) {
   $('#rmMonthDayInput').value = rep.monthDay || base.getDate();
   $('#rmMonth').value = rep.month || base.getMonth() + 1;
   selectedWeekdays = new Set(rep.weekdays?.length ? rep.weekdays : [base.getDay()]);
+  // A saved repeat that is just what its date implies still follows the date when that is changed.
+  rmEdited = repeatEdits(rep, base);
   refreshWeekdayButtons();
   syncReminderControls();
 }
@@ -977,7 +1018,8 @@ function syncReminderControls() {
   $('#rmSave').disabled = noDate;
   $('#rmSummary').classList.toggle('error', noDate);
   const r = on && !noDate ? readReminderUI(currentReminder()) : null;
-  const summary = r ? `${formatWhen(startOf(r), !r.time)} · ${describeRepeat(r)}` : '';
+  // The first real occurrence: with a repeat that skips the picked day, that is a later day.
+  const summary = r ? `${formatWhen(firstOccurrence(r), !r.time)} · ${describeRepeat(r)}` : '';
   $('#rmSummary').textContent = noDate ? 'Pick a date to save the reminder.' : summary;
   const warning = pastWarning(r, now()); // a warning only: Save stays usable
   $('#rmPast').textContent = warning;
@@ -1079,21 +1121,25 @@ function setStatus(text, isError = false) {
 
 function initialStatus() {
   if (!syncConfig.provider) return 'Sync is off';
-  return `Sync: ${PROVIDER_LABELS[syncConfig.provider]}. Enter your password in settings.`;
+  const blocked = syncBlockedText(syncConfig, syncPassword, tokenState.unreadable);
+  const label = `Sync: ${PROVIDER_LABELS[syncConfig.provider]}.`;
+  return blocked ? `${label} ${blocked}` : label;
 }
 
-async function runSync(interactive) {
+async function runSync() {
   if (!syncConfig.provider) return setStatus('Sync is off. Choose a location in settings.');
-  if (!syncPassword) return setStatus('Enter your sync password in settings first.', true);
+  const blocked = syncBlockedText(syncConfig, syncPassword, tokenState.unreadable);
+  if (blocked) return setStatus(blocked, true);
   if (syncRunning) { syncPending = true; return; } // run again once the current sync ends
   syncRunning = true;
+  let failed = false;
   if (editingId) commitEditor();
   setStatus('Syncing…');
   try {
     // The note open in the editor keeps what the editor shows; its changes are saved when it closes.
     // Open means the editor is on screen: while it is closing, editingId is still set for a moment.
     const openNote = $('#editor').open && editingId ? data.notes[editingId] : null;
-    const merged = await syncNow({ data, password: syncPassword, config: syncConfig, interactive });
+    const merged = await syncNow({ data, password: syncPassword, config: syncConfig });
     // Save the typing since the sync began first (a note opened meanwhile, too), so the merge sees it as an edit.
     if (editingId) commitEditor();
     data = mergeData(data, merged); // keep edits made while the sync was running
@@ -1107,10 +1153,12 @@ async function runSync(interactive) {
     setStatus(`Synced at ${time} to ${PROVIDER_LABELS[syncConfig.provider]}`);
     renderAll();
   } catch (err) {
+    failed = true;
+    syncPending = true; // try again on the next save, editor close or resume
     setStatus(err.message || 'Sync failed', true);
   } finally {
     syncRunning = false;
-    flushAutoSync();
+    if (!failed) flushAutoSync(); // after a failure, wait for the next trigger instead of looping
   }
 }
 
@@ -1123,9 +1171,9 @@ function scheduleAutoSync() {
 
 function flushAutoSync() {
   if (!syncMayStart({ pending: syncPending, editorOpen: $('#editor').open, holding: syncHolds > 0 })) return;
-  if (!syncConfig.provider || !syncPassword) return;
+  if (!syncConfig.provider || syncBlockedText(syncConfig, syncPassword, tokenState.unreadable)) return;
   syncPending = false;
-  runSync(false);
+  runSync();
 }
 
 // Remember the password typed in settings: in memory and in the Keystore.
@@ -1134,6 +1182,54 @@ async function rememberPassword() {
   if (!typed) return;
   syncPassword = typed;
   await storeSyncPassword(typed);
+}
+
+// The settings dialog covers the toast, so a token that could not be kept is also written inside the dialog.
+function showTokenNote(text) {
+  $('#tokenNote').textContent = text;
+  $('#tokenNote').hidden = !text;
+}
+
+// Save and Sync now: reads the form into syncConfig, stores the token in the Keystore, and only then writes the
+// settings without it. A token that could not be stored securely stays in memory until the app closes (or, if an old
+// plain copy exists, that copy is kept) and a message says so. The field is emptied either way: a saved token is
+// never shown again. Returns true when the token could not be stored.
+async function commitSettings() {
+  const typed = readSettingsForm();
+  const res = await saveSettingsWithToken({ cfg: syncConfig, typed, state: tokenState });
+  tokenState = res.state;
+  if (typed) $('#ghToken').value = '';
+  refreshTokenField();
+  const failed = res.stored === false;
+  showTokenNote(failed ? TOKEN_NOT_SAVED_TEXT : '');
+  if (failed) showToast('Token not saved', 'This phone could not store the token securely. It is kept until the app closes.');
+  await rememberPassword();
+  return failed;
+}
+
+// A failed read at startup is tried again each time the app is opened, until the Keystore answers.
+async function retryUnreadableToken() {
+  if (!tokenState.unreadable) return;
+  const res = await loadSyncTokenAtStartup();
+  if (res.unreadable) return;
+  applyStartupToken(res);
+  refreshTokenField();
+  setStatus(initialStatus());
+}
+
+// Takes the result of loadSyncTokenAtStartup(). A token typed meanwhile stays when the Keystore holds none.
+function applyStartupToken(res) {
+  tokenState = { plainRemains: res.plainRemains, unreadable: res.unreadable };
+  syncConfig = withToken(syncConfig, res.token);
+  // Copy the settings (never the token) to app data. Not while an old plain token could not be moved yet: saving
+  // would delete the only copy, and the move is tried again at the next start.
+  if (!res.plainRemains) saveSyncConfig(syncConfig);
+}
+
+function refreshTokenField() {
+  $('#ghToken').placeholder = tokenOf(syncConfig)
+    ? 'Saved on this phone. Type a new one to replace it.'
+    : 'github_pat_…';
 }
 
 function showProviderFields() {
@@ -1207,7 +1303,9 @@ function openSettings() {
   $('#ghRepo').value = c.github?.repo || '';
   $('#ghBranch').value = c.github?.branch || 'main';
   $('#ghPath').value = c.github?.path || 'reminders-sync.enc.json';
-  $('#ghToken').value = c.github?.token || '';
+  $('#ghToken').value = ''; // a saved token is not shown, only that one exists
+  refreshTokenField();
+  showTokenNote('');
   $('#syncPassword').value = syncPassword;
   showProviderFields();
   refreshNotifyButton();
@@ -1215,7 +1313,10 @@ function openSettings() {
   $('#settings').showModal();
 }
 
+// Reads the settings form into syncConfig (in memory only: commitSettings() saves it, after the token is stored).
+// Returns the token typed in the form, or '' to keep the saved one.
 function readSettingsForm() {
+  const typedToken = $('#ghToken').value.trim();
   syncConfig = {
     provider: $('#syncProvider').value,
     github: {
@@ -1223,10 +1324,10 @@ function readSettingsForm() {
       repo: $('#ghRepo').value.trim(),
       branch: $('#ghBranch').value.trim() || 'main',
       path: $('#ghPath').value.trim() || 'reminders-sync.enc.json',
-      token: $('#ghToken').value.trim(),
+      token: typedToken || tokenOf(syncConfig),
     },
   };
-  saveSyncConfig(syncConfig);
+  return typedToken;
 }
 
 async function emptyTrash() {
@@ -1252,14 +1353,23 @@ function showView(key) {
   renderAll();
 }
 
+// A closed drawer (off screen, on phones) must not take keyboard or screen reader focus. On wide screens it is docked and always usable.
+function syncDrawerInert() {
+  const open = $('#drawer').classList.contains('open');
+  const docked = getComputedStyle($('#scrim')).display === 'none';
+  $('#drawer').inert = !open && !docked;
+}
+
 function openDrawer() {
   $('#drawer').classList.add('open');
   $('#scrim').classList.add('show');
+  syncDrawerInert();
 }
 
 function closeDrawer() {
   $('#drawer').classList.remove('open');
   $('#scrim').classList.remove('show');
+  syncDrawerInert();
 }
 
 const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -1302,8 +1412,6 @@ const Cap = window.Capacitor;
 const isNative = () => !!Cap?.isNativePlatform?.();
 const LN = () => Cap?.Plugins?.LocalNotifications;
 const APP = () => Cap?.Plugins?.App;
-const OCCURRENCES_AHEAD = 10; // schedule this many upcoming occurrences per reminder
-
 // Stable positive 31-bit id, so each scheduled occurrence can be cancelled later.
 function notifId(str) {
   let h = 0;
@@ -1312,10 +1420,28 @@ function notifId(str) {
 }
 
 let nativeTimer = null;
+let nativeChain = Promise.resolve(); // reschedules run one after the other, never two at once
 function scheduleNativeReminders() {
   if (!isNative() || !LN()) return;
   clearTimeout(nativeTimer);
-  nativeTimer = setTimeout(rescheduleNative, 1500);
+  nativeTimer = setTimeout(() => { nativeTimer = null; runNativeReschedule(); }, 1500);
+}
+
+function runNativeReschedule() {
+  nativeChain = nativeChain.then(rescheduleNative);
+  return nativeChain;
+}
+
+// Run the reschedule that is waiting for its 1.5 s delay now, and wait until it is done. Used before the app
+// goes to the background or exits, when the timer might never fire.
+async function flushNativeReminders() {
+  if (!isNative() || !LN()) return;
+  if (nativeTimer !== null) {
+    clearTimeout(nativeTimer);
+    nativeTimer = null;
+    runNativeReschedule();
+  }
+  await nativeChain;
 }
 
 // Replace all pending system notifications with the upcoming occurrences.
@@ -1339,21 +1465,16 @@ async function exactAlarmsGranted(ln) {
   }
 }
 
+// The plan that was last scheduled successfully in this run (see alarmPlanKey). A resume with the same plan changes nothing.
+let lastPlanKey = null;
+let testNotifId = null; // the id of the last "send a test" notification, which a reschedule must not cancel
+
 async function rescheduleNativeUnsafe() {
   const ln = LN();
   await channelsReady; // reminders are scheduled on a channel, so it must exist first
-  const pending = await ln.getPending();
-  const oldIds = pending.notifications.map((n) => n.id);
-
-  // Ask for the permission once, not on every edit. If it stays denied, alarms fall back to inexact.
-  let exact = await exactAlarmsGranted(ln);
-  if (!exact && !localStorage.getItem(EXACT_ASKED_KEY)) {
-    localStorage.setItem(EXACT_ASKED_KEY, '1');
-    exact = true; // the plugin shows the one-time prompt while it schedules
-  }
 
   const previews = new Map();
-  const list = upcomingAlerts(Object.values(data.notes), now(), OCCURRENCES_AHEAD).map(({ note: n, reminderId, at }) => {
+  const list = planAlarms(Object.values(data.notes), now(), { limit: MAX_PENDING_ALARMS }).map(({ note: n, reminderId, at }) => {
     if (!previews.has(n.id)) previews.set(n.id, plainPreview(n.body).slice(0, 200));
     return {
       id: notifId(`${n.id}|${reminderId}|${at.toISOString()}`),
@@ -1361,17 +1482,40 @@ async function rescheduleNativeUnsafe() {
       body: previews.get(n.id) || 'Reminder',
       // Allowed during Doze, so the alert fires at its time, not minutes later.
       schedule: { at, allowWhileIdle: true },
-      isExactNotification: exact,
       channelId: 'reminders',
       extra: { noteId: n.id },
     };
   });
-  if (list.length) await ln.schedule({ notifications: list });
 
-  // Drop old alarms only after the new ones are set, so a failed schedule keeps the old ones.
+  // Notifications must already be allowed. schedule() asks for the permission again on every call, and each
+  // prompt makes the app resume and reschedule, so with the permission missing nothing is scheduled here.
+  // Granting it later resumes the app, and that reschedule goes through.
+  const perm = await ln.checkPermissions?.().catch(() => null);
+  const notifOk = perm?.display === 'granted';
+  // The "Alarms & reminders" permission is asked for once, and only when something is really being scheduled
+  // and notifications are allowed. If it stays denied, alarms fall back to inexact.
+  let exact = await exactAlarmsGranted(ln);
+  const askNow = !exact && notifOk && list.length > 0 && !localStorage.getItem(EXACT_ASKED_KEY);
+  if (askNow) exact = true; // the plugin shows the one-time prompt while it schedules
+  for (const n of list) n.isExactNotification = exact;
+  const planKey = alarmPlanKey(list, exact);
+  if (notifOk && planKey === lastPlanKey) return; // the alarms already set are the right ones
+
+  // Cancel what is no longer wanted first, so the new ones never push the total over Android's limit.
+  const pending = await ln.getPending();
   const wanted = new Set(list.map((n) => n.id));
-  const stale = oldIds.filter((id) => !wanted.has(id));
+  if (testNotifId !== null) wanted.add(testNotifId); // a test notification is not part of the plan
+  const stale = pending.notifications.map((n) => n.id).filter((id) => !wanted.has(id));
   if (stale.length) await ln.cancel({ notifications: stale.map((id) => ({ id })) });
+  if (!notifOk) {
+    lastPlanKey = null; // nothing was scheduled: the next run, with the permission, must do it
+    return;
+  }
+  if (list.length) {
+    if (askNow) localStorage.setItem(EXACT_ASKED_KEY, '1'); // before schedule(), whose prompt makes the app resume
+    await ln.schedule({ notifications: list });
+  }
+  lastPlanKey = planKey;
 }
 
 // Android notification channels: each one is a category the user can mute or restyle in system settings.
@@ -1428,9 +1572,15 @@ async function initNative() {
   APP()?.addListener('appUrlOpen', ({ url }) => openNoteFromUrl(url));
   APP()?.getLaunchUrl?.().then((res) => openNoteFromUrl(res?.url)).catch(() => {});
   APP()?.addListener('appStateChange', async ({ isActive }) => {
-    if (!isActive) { if (editingId) commitEditor(); return; } // save before Android may kill the app
+    if (!isActive) {
+      if (editingId) commitEditor(); // save before Android may kill the app
+      await flushNativeReminders(); // the delayed reschedule may never get its turn once the app is paused
+      return;
+    }
+    scheduleNativeReminders(); // alarms may have been lost or changed while away (time zone, reboot, other device)
     if (await applyWidgetToggles()) renderAll();
     pushWidgetSnapshot(data);
+    await retryUnreadableToken(); // the Keystore may answer now
     // Coming back to the app: pull changes other devices saved to the repo.
     syncPending = true;
     flushAutoSync();
@@ -1442,18 +1592,31 @@ async function initNative() {
   await createChannels(); // before any reminder is scheduled on a channel
   LN()?.requestPermissions?.();
   LN()?.addListener('localNotificationActionPerformed', (e) => openNoteFromNotification(e.notification?.extra));
-  APP()?.addListener('backButton', () => {
-    if (selected.size) return clearSelection();
-    // Top layer first: the newest dialog, then the drawer, then back to Notes, then leave the app.
+  APP()?.addListener('backButton', async () => {
+    // Top layer first: a dialog, the + menu, the drawer, a selection, a search, another view, then leave the app.
     const top = openDialogs.top();
-    if (top) {
-      if (top.id === 'confirm') top.close('no'); // Back cancels a confirm, never confirms it
-      else top.close();
-      return;
+    const action = backAction({
+      dialogOpen: !!top, menuOpen: !$('#fabMenu').hidden, drawerOpen: $('#drawer').classList.contains('open'),
+      selecting: selected.size > 0, searching: !!query.trim(), view, filter,
+    });
+    switch (action) {
+      case 'dialog':
+        if (top.id === 'confirm') top.close('no'); // Back cancels a confirm, never confirms it
+        else top.close();
+        return;
+      case 'menu': return closeFabMenu();
+      case 'drawer': return closeDrawer();
+      case 'selection': return clearSelection();
+      case 'search':
+        query = '';
+        $('#search').value = '';
+        return renderAll();
+      case 'view': return showView('notes');
+      default:
+        // Make sure the latest reminders are set before the app exits, but never let a stuck plugin call keep Back from exiting.
+        await Promise.race([flushNativeReminders().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2000))]);
+        APP().exitApp();
     }
-    if ($('#drawer').classList.contains('open')) return closeDrawer();
-    if (view !== 'notes' || filter !== 'all') return showView('notes');
-    APP().exitApp();
   });
   scheduleNativeReminders();
   if (checkIsDue()) runUpdateCheck(true);
@@ -1488,13 +1651,16 @@ function wire() {
     scrimEl.style.opacity = '';
     drawerEl.classList.toggle('open', open);
     scrimEl.classList.toggle('show', open);
+    syncDrawerInert();
   };
+  syncDrawerInert();
+  window.addEventListener('resize', syncDrawerInert);
   document.addEventListener('touchstart', (e) => {
     drag = null;
     if (docked() || busy()) return;
     const t = e.touches[0];
     const isOpen = drawerEl.classList.contains('open');
-    if (!isOpen && t.clientX <= 40) {
+    if (!isOpen && t.clientX <= DRAWER_EDGE) {
       drag = { mode: 'open', x0: t.clientX, y0: t.clientY, base: -TRAVEL, started: false, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
     } else if (isOpen) {
       drag = { mode: 'close', x0: t.clientX, y0: t.clientY, base: 0, started: false, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
@@ -1562,6 +1728,7 @@ function wire() {
     $('#fabMenu').hidden = !open;
     $('#fabScrim').hidden = !open;
   };
+  closeFabMenu = () => setFabMenu(false);
   $('#fabList').addEventListener('click', () => { setFabMenu(false); createNote(true); });
   $('#fabText').addEventListener('click', () => { setFabMenu(false); createNote(false); });
   $('#fabScrim').addEventListener('click', () => setFabMenu(false));
@@ -1582,8 +1749,9 @@ function wire() {
   });
   $('#selArchive').addEventListener('click', () => {
     const notes = selectedNotes();
+    const mode = bulkArchiveMode(notes);
     selected.clear();
-    archiveNotes(notes);
+    archiveNotes(notes, mode === 'archive');
   });
   $('#selTrash').addEventListener('click', deleteSelected);
   $('#selRestore').addEventListener('click', () => applyToSelected((n) => { n.trashed = false; }));
@@ -1677,10 +1845,14 @@ function wire() {
 
   // "Every 0" becomes 1. Added first, so the preview below reads the corrected number.
   $('#rmInterval').addEventListener('change', (e) => { e.target.value = clampInt(e.target.value, 1, 99, 1); });
+  $('#rmMonthDayInput').addEventListener('change', () => { rmEdited.monthDay = true; });
+  $('#rmMonth').addEventListener('change', () => { rmEdited.month = true; });
   ['#rmOn', '#rmDate', '#rmTime', '#rmAllDay', '#rmFreq', '#rmInterval', '#rmMonthDayInput', '#rmMonth']
     .forEach((sel) => $(sel).addEventListener('change', () => {
       // Closing the picker moves focus off its field, which fires this change: with the picker closed there is nothing to apply.
       if (!$('#rmDialog').open) return;
+      // A new date or a first repeat takes the weekday, day of the month and month from the date, unless set by hand.
+      if (sel === '#rmDate' || sel === '#rmFreq') applyDateDefaults();
       syncReminderControls();
       commitEditor();
     }));
@@ -1690,17 +1862,38 @@ function wire() {
   $('#setClose').addEventListener('click', () => $('#settings').close());
   $('#syncProvider').addEventListener('change', showProviderFields);
   $('#saveSettings').addEventListener('click', async () => {
-    readSettingsForm();
-    await rememberPassword();
-    setStatus('Settings saved.');
+    const tokenFailed = await commitSettings();
+    // On a restored phone with only one of the two secrets entered, say what is still missing, not "saved".
+    const blocked = syncBlockedText(syncConfig, syncPassword, tokenState.unreadable);
+    if (tokenFailed) setStatus(TOKEN_NOT_SAVED_TEXT, true);
+    else if (blocked) setStatus(blocked, true);
+    else setStatus('Settings saved.');
     syncPending = true; // settings are provided: sync now, then on every save
     flushAutoSync();
     $('#settings').close();
   });
   $('#syncNow').addEventListener('click', async () => {
-    readSettingsForm();
-    await rememberPassword();
-    runSync(true);
+    await commitSettings();
+    runSync();
+  });
+  // An empty token field keeps the saved token (so it cannot be wiped by accident): this is the way to remove it.
+  $('#forgetToken').addEventListener('click', async () => {
+    syncConfig = { ...syncConfig, github: { ...(syncConfig.github || {}), token: '' } };
+    $('#ghToken').value = '';
+    // Removes the Keystore copy and rewrites the settings without any plain copy of the token.
+    const res = await forgetToken({ cfg: syncConfig, state: tokenState });
+    tokenState = res.state;
+    refreshTokenField();
+    showTokenNote('');
+    if (res.cleared && res.written) setStatus('Saved token removed. Enter it again to sync.');
+    else setStatus('The saved token could not be fully removed. Try again.', true);
+  });
+  // An empty password field is ignored when saving (so it cannot wipe the password by accident): this is the way to clear it.
+  $('#forgetPassword').addEventListener('click', async () => {
+    syncPassword = '';
+    $('#syncPassword').value = '';
+    await clearSyncPassword();
+    setStatus('Saved password removed. Enter it again to sync.');
   });
   $('#updCheck').addEventListener('click', () => runUpdateCheck(false));
   $('#updInstall').addEventListener('click', runUpdateInstall);
@@ -1739,11 +1932,13 @@ async function sendTestNotification() {
     }
     try {
       await channelsReady;
+      testNotifId = notifId(`test|${Date.now()}`); // a reschedule must not cancel it before it shows
       await ln.schedule({ notifications: [{
-        id: notifId(`test|${Date.now()}`),
+        id: testNotifId,
         title: 'Reminders test',
         body: 'Notifications are working.',
         schedule: { at: new Date(Date.now() + 5000) },
+        isExactNotification: await exactAlarmsGranted(ln), // the same timing real reminders get
         channelId: 'reminders',
       }] });
       hint.textContent = 'Test sent. It should appear in about 5 seconds.';
@@ -1801,9 +1996,13 @@ async function init() {
   hydrateIcons();
   buildWeekdays();
   buildMonths();
-  // After a backup restore, bring back the sync settings saved in app data.
+  // If browser storage was emptied but the native copy of the settings survived, bring it back. That copy is excluded
+  // from backups, so after a restore onto a new phone owner and repo come back only if the WebView data was restored.
   if (await restoreSyncConfigIfMissing()) syncConfig = loadSyncConfig();
-  saveSyncConfig(syncConfig); // copy existing settings to app data (covers installs from before this change)
+  // The token comes from the Keystore. A plain-text copy left by an older version is moved there first, then deleted.
+  // After a restore onto another phone nothing can be decrypted, so the token is blank and the user types it again.
+  // If the Keystore cannot be read at all, nothing is touched and the read is tried again when the app is opened.
+  applyStartupToken(await loadSyncTokenAtStartup());
   syncPassword = await loadSyncPassword(); // from the Keystore, so syncing works without retyping
   wire();
   applyThemeIcon();

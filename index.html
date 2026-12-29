@@ -3,17 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>Reminders</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%234f46e5'/%3E%3C/svg%3E">
-  <script>
-    // Apply the saved theme before first paint to avoid a flash.
-    (function () {
-      try {
-        var t = localStorage.getItem('reminders.theme');
-        if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
-      } catch (e) { /* storage unavailable: follow the system theme */ }
-    })();
-  </script>
+  <script src="js/theme-init.js"></script>
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -97,7 +90,7 @@
         <button type="button" class="tb" data-cmd="removeFormat" aria-label="Clear formatting" title="Clear formatting" data-icon="eraser"></button>
       </div>
 
-      <div id="edBody" class="ed-body" contenteditable="true" spellcheck="true" data-placeholder="Take a note…"></div>
+      <div id="edBody" class="ed-body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note" spellcheck="true" data-placeholder="Take a note…"></div>
 
       <div class="ed-reminder">
         <div class="rm-chips" id="rmChips"></div>
@@ -188,7 +181,9 @@
           <label>Fine-grained access token (Contents: read and write)
             <input id="ghToken" type="password" placeholder="github_pat_…" autocomplete="off">
           </label>
-          <p class="hint">The token is saved on this device. Only the encrypted file is pushed to GitHub.</p>
+          <p class="hint">The token is kept encrypted by the Android Keystore on this phone and is not included in backups, so a restored phone asks for it again. It is not shown again after you save it; leave the field empty to keep the saved one. Only the encrypted file is pushed to GitHub. After updating, create a new GitHub token and revoke the old one: copies of the old token can linger in older backups.</p>
+          <p class="hint error" id="tokenNote" role="status" hidden></p>
+          <button type="button" class="btn" id="forgetToken">Forget saved token</button>
         </div>
 
       </section>
@@ -196,7 +191,8 @@
       <section>
         <h3>Sync password</h3>
         <input type="password" id="syncPassword" autocomplete="new-password" placeholder="Used to encrypt your data">
-        <p class="hint">Everything is encrypted on this device before it is saved anywhere. The password is kept only while the app is open and is never stored. If you lose it, the synced copy cannot be recovered.</p>
+        <p class="hint">Everything is encrypted on this device before it is saved anywhere. On this phone the password is kept encrypted by the Android Keystore, so syncing works without typing it again. It is never sent anywhere, and a backup restored onto another phone cannot read it. If you lose it, the synced copy cannot be recovered.</p>
+        <button type="button" class="btn" id="forgetPassword">Forget saved password</button>
       </section>
 
       <section id="updateSection">

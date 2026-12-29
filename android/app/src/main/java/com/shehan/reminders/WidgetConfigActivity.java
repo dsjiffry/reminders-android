@@ -2,6 +2,8 @@ package com.shehan.reminders;
 
 import android.app.Activity;
 import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProviderInfo;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
 import android.widget.ArrayAdapter;
@@ -35,12 +37,18 @@ public class WidgetConfigActivity extends Activity {
             finish();
             return;
         }
+        // The id must belong to a widget of this app: a made-up id from another app must not change the mapping.
+        AppWidgetProviderInfo info = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId);
+        if (info == null || !new ComponentName(this, NoteWidgetProvider.class).equals(info.provider)) {
+            finish();
+            return;
+        }
 
         List<String> titles = new ArrayList<>();
         JSONArray notes = WidgetStore.notes(this);
         for (int i = 0; i < notes.length(); i++) {
             JSONObject n = notes.optJSONObject(i);
-            if (n == null) continue;
+            if (n == null || n.optBoolean("archived", false)) continue; // archived notes stay in the snapshot only for widgets that already show them
             noteIds.add(n.optString("id"));
             String t = n.optString("title", "");
             titles.add(t.isEmpty() ? "Untitled note" : t);

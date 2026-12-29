@@ -7,6 +7,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Iterator;
+
 // Small storage layer shared by the bridge plugin, widget and config screen.
 // Keys: "snapshot" (notes the widget can show), "mapping" (widgetId -> noteId),
 // "pending" (checkbox taps waiting to be applied by the web app).
@@ -93,14 +95,28 @@ final class WidgetStore {
         return mapping(c);
     }
 
+    // The ids of the notes that have a widget on the home screen.
+    static JSONArray widgetNoteIds(Context c) {
+        JSONArray ids = new JSONArray();
+        JSONObject m = mapping(c);
+        Iterator<String> keys = m.keys();
+        while (keys.hasNext()) {
+            String id = m.optString(keys.next(), "");
+            if (!id.isEmpty()) ids.put(id);
+        }
+        return ids;
+    }
+
     // ----- checkbox taps waiting for the web app -----
 
-    static void addPending(Context c, String noteId, int idx) {
+    // `checked` is the state the tap asked for, so the app sets that state instead of flipping whatever it has now.
+    static void addPending(Context c, String noteId, int idx, boolean checked) {
         JSONArray arr = pendingArr(c);
         JSONObject o = new JSONObject();
         try {
             o.put("noteId", noteId);
             o.put("idx", idx);
+            o.put("checked", checked);
         } catch (JSONException e) {
             return;
         }

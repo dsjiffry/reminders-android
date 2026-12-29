@@ -25,13 +25,101 @@ export function upgradeNote(n) {
   return n;
 }
 
+// ---------- cleaning data that came from outside ----------
+// Notes arrive from local storage, the sync file and imports. Anything in them can be the wrong type, and a
+// wrong type must not be able to throw later (a title that is an object, a missing updatedAt, a reminder with
+// no date). normalizeNote forces the types and drops what cannot be fixed.
+
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// Keys that would reach Object.prototype if used as a name in a plain object.
+export const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const EPOCH = '1970-01-01T00:00:00.000Z';
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const FREQS = new Set(['none', 'daily', 'weekly', 'monthly', 'yearly']);
+
+const text = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+
+// A time as text: a non-empty string stays as it is, a number is milliseconds (made an ISO string), else `fallback`.
+function isoOr(v, fallback) {
+  if (typeof v === 'string' && v) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const d = new Date(v);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return fallback;
+}
+
+function normalizeReminder(r) {
+  if (!isObj(r) || typeof r.date !== 'string' || !DATE_RE.test(r.date)) return null;
+  const [y, m, d] = r.date.split('-').map(Number);
+  const real = new Date(y, m - 1, d);
+  if (real.getFullYear() !== y || real.getMonth() !== m - 1 || real.getDate() !== d) return null;
+  const rep = isObj(r.repeat) ? r.repeat : {};
+  const freq = FREQS.has(rep.freq) ? rep.freq : 'none';
+  r.time = typeof r.time === 'string' && TIME_RE.test(r.time) ? r.time : null;
+  r.repeat = {
+    ...rep,
+    freq,
+    interval: Math.min(99, Math.max(1, Math.trunc(Number(rep.interval)) || 1)),
+    weekdays: Array.isArray(rep.weekdays) ? rep.weekdays.filter((w) => Number.isInteger(w) && w >= 0 && w <= 6) : [],
+  };
+  if (r.repeat.monthDay != null) r.repeat.monthDay = Math.min(31, Math.max(1, Math.trunc(Number(r.repeat.monthDay)) || 1));
+  if (r.repeat.month != null) r.repeat.month = Math.min(12, Math.max(1, Math.trunc(Number(r.repeat.month)) || 1));
+  r.doneThrough = isoOr(r.doneThrough, null);
+  if (typeof r.notifiedFor !== 'string') r.notifiedFor = null;
+  return r;
+}
+
+// Forces the types the app relies on, in place. `key` is the id the note is stored under. Returns the note,
+// or null when it is not a note at all (then it must be left out).
+export function normalizeNote(n, key) {
+  if (!isObj(n)) return null;
+  const id = typeof key === 'string' ? key : n.id;
+  if (typeof id !== 'string' || !id || UNSAFE_KEYS.has(id)) return null;
+  n.id = id;
+  n.title = text(n.title);
+  n.body = text(n.body);
+  n.color = typeof n.color === 'string' && n.color ? n.color : 'default';
+  for (const k of ['pinned', 'archived', 'trashed']) n[k] = n[k] === true;
+  n.createdAt = isoOr(n.createdAt, isoOr(n.updatedAt, EPOCH));
+  n.updatedAt = isoOr(n.updatedAt, n.createdAt);
+  n.deletedAt = n.deletedAt ? isoOr(n.deletedAt, n.updatedAt) : null;
+  upgradeNote(n);
+  n.reminders = n.reminders.map(normalizeReminder).filter(Boolean);
+  if (n.vv !== undefined) {
+    const vv = {};
+    if (isObj(n.vv)) {
+      for (const [k, v] of Object.entries(n.vv)) {
+        if (!UNSAFE_KEYS.has(k) && Number.isFinite(v) && v >= 0) vv[k] = v;
+      }
+    }
+    n.vv = vv;
+  }
+  return n;
+}
+
+// A notes map with every note normalized and every unusable entry (or unsafe key) left out.
+// The result has no prototype, so no key can reach Object.prototype.
+export function normalizeNotes(notes) {
+  const out = Object.create(null);
+  if (!isObj(notes)) return out;
+  for (const [key, n] of Object.entries(notes)) {
+    if (UNSAFE_KEYS.has(key)) continue;
+    const ok = normalizeNote(n, key);
+    if (ok) out[key] = ok;
+  }
+  return out;
+}
+
 export function loadLocal() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
     // Reject data of the wrong shape rather than crash on it later.
     if (!parsed || typeof parsed !== 'object' || !parsed.notes || typeof parsed.notes !== 'object') return emptyData();
-    for (const n of Object.values(parsed.notes)) upgradeNote(n);
+    parsed.notes = { ...normalizeNotes(parsed.notes) };
     return parsed;
   } catch {
     return emptyData();
@@ -116,8 +204,10 @@ function maxVV(a = {}, b = {}) {
 const hasVV = (n) => !!n.vv && Object.keys(n.vv).length > 0;
 
 // The parts of a note the user sees. Two notes with the same content are not a conflict.
+// notifiedFor is not part of it: it only records which alert this phone already showed.
 function contentOf(n) {
-  return JSON.stringify([n.title, n.body, n.color, n.pinned, n.archived, n.trashed, n.reminders, !!n.deletedAt]);
+  const reminders = (n.reminders || []).map((r) => ({ ...r, notifiedFor: null }));
+  return JSON.stringify([n.title, n.body, n.color, n.pinned, n.archived, n.trashed, reminders, !!n.deletedAt]);
 }
 
 const newerUpdate = (x, y) => (Date.parse(y.updatedAt) > Date.parse(x.updatedAt) ? y : x);
@@ -132,12 +222,15 @@ const newerUpdate = (x, y) => (Date.parse(y.updatedAt) > Date.parse(x.updatedAt)
 // Deletions (deletedAt) travel like any other edit.
 export function mergeData(a, b) {
   const out = emptyData();
-  const ids = new Set([...Object.keys(a.notes || {}), ...Object.keys(b.notes || {})]);
+  const an = isObj(a?.notes) ? a.notes : {};
+  const bn = isObj(b?.notes) ? b.notes : {};
+  const ids = new Set([...Object.keys(an), ...Object.keys(bn)]);
   for (const id of ids) {
-    const x = a.notes?.[id];
-    const y = b.notes?.[id];
-    if (x) upgradeNote(x);
-    if (y) upgradeNote(y);
+    if (UNSAFE_KEYS.has(id)) continue; // "__proto__" and the like are never note ids
+    // Own properties only: "constructor" is not a note just because every object has one.
+    const x = hasOwn(an, id) ? normalizeNote(an[id], id) : null;
+    const y = hasOwn(bn, id) ? normalizeNote(bn[id], id) : null;
+    if (!x && !y) continue;
     if (!x) { out.notes[id] = y; continue; }
     if (!y) { out.notes[id] = x; continue; }
     if (!hasVV(x) || !hasVV(y)) { out.notes[id] = newerUpdate(x, y); continue; }

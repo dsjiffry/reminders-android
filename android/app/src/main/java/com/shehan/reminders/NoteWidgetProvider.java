@@ -54,11 +54,13 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             JSONArray items = note.optJSONArray("items");
             if (items == null) return;
             boolean matched = false;
+            boolean wanted = false; // the tick state this tap asks for
             for (int j = 0; j < items.length(); j++) {
                 JSONObject item = items.optJSONObject(j);
                 if (item == null || !"check".equals(item.optString("t")) || item.optInt("i", -1) != idx) continue;
                 try {
-                    item.put("c", !item.optBoolean("c", false));
+                    wanted = !item.optBoolean("c", false);
+                    item.put("c", wanted);
                     matched = true;
                 } catch (JSONException e) {
                     return;
@@ -66,7 +68,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             }
             if (!matched) return; // stale index: nothing to flip, nothing to queue
             WidgetStore.saveNotes(c, notes);
-            WidgetStore.addPending(c, noteId, idx);
+            WidgetStore.addPending(c, noteId, idx, wanted);
             refreshNote(c, noteId);
             return;
         }

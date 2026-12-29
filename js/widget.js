@@ -35,18 +35,35 @@ export function widgetItems(html) {
   return items;
 }
 
+// The notes a widget can show: the `limit` most recent ones that are neither archived nor trashed, plus every note
+// that already has a widget (`widgetIds`), however old, so an old note's widget never goes blank.
+export function pickWidgetNotes(allNotes, widgetIds = [], limit = 100) {
+  const live = allNotes.filter((n) => !n.deletedAt && !n.trashed);
+  const recent = live.filter((n) => !n.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+  const have = new Set(recent.map((n) => n.id));
+  const wanted = new Set(widgetIds);
+  return [...recent, ...live.filter((n) => wanted.has(n.id) && !have.has(n.id))];
+}
+
+async function widgetNoteIds(p) {
+  try {
+    const res = await p.getWidgetNoteIds?.();
+    return Array.isArray(res?.ids) ? res.ids : [];
+  } catch {
+    return [];
+  }
+}
+
 // Send the notes that can be put on a widget.
-export function pushWidgetSnapshot(data) {
+export async function pushWidgetSnapshot(data) {
   const p = plugin();
   if (!p) return;
-  const notes = Object.values(data.notes)
-    .filter((n) => !n.deletedAt && !n.trashed && !n.archived)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 100)
+  const notes = pickWidgetNotes(Object.values(data.notes), await widgetNoteIds(p))
     .map((n) => ({
       id: n.id,
       title: n.title || '',
       color: n.color || 'default',
+      archived: !!n.archived, // kept in the snapshot for a note that has a widget, but the picker lists only active notes
       items: widgetItems(n.body).slice(0, 40),
     }));
   p.updateNotes({ notes }).catch(() => { /* widget is optional */ });
